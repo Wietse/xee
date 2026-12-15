@@ -1446,3 +1446,441 @@ fn test_keyword_qname_and() {
         &[("ex", "http://example.com/ex")]
     ));
 }
+
+// `Q{}local` is read as a name written without a prefix, and so takes the
+// default element namespace, where XPath 3.1 section 2 has its namespace
+// absent: a known departure. A keyword after `Q{}` is therefore not
+// joined into a name, as upstream joined none after any braced literal:
+// the expression stays a syntax error, and selects nothing in the default
+// namespace. `Q{uri}keyword` is a name.
+#[test]
+fn test_braced_name_without_namespace_and_a_keyword_is_a_syntax_error() {
+    const XML: &str =
+        r#"<r xmlns="http://example.com/u"><div/><if/><plain/><mod/><ancestor/><INF/></r>"#;
+    const U: &str = "http://example.com/u";
+    for xpath in [
+        "/*/Q{}div",
+        // an operator, an axis name, and a name the lexer reads as a token
+        // in every dialect though it is a keyword in one only
+        "/*/Q{}mod",
+        "/*/Q{}ancestor",
+        "/*/Q{}INF",
+        "/*/element(Q{}div)",
+        "/*/*/self::Q{}if",
+        "/*/child::Q{}if",
+        "/*/@Q{}div",
+        "let $Q{}if := 1 return $Q{}if",
+        "$Q{}div",
+        "Q{}if(1)",
+        "Q{}div#1",
+        "1 => Q{}div()",
+    ] {
+        let error = run_xml_default_ns(XML, xpath, U).expect_err(xpath);
+        assert_eq!(error.error, error::ErrorValue::XPST0003, "for `{xpath}`");
+    }
+    for xpath in [
+        "/*/Q{http://example.com/u}div",
+        "/*/element(Q{http://example.com/u}div)",
+        "/*/*/self::Q{http://example.com/u}if",
+        "/*/Q{http://example.com/u}mod",
+        "/*/Q{http://example.com/u}ancestor",
+        "/*/Q{http://example.com/u}INF",
+        "/*/INF",
+        // no keyword: read without a prefix, as before
+        "/*/Q{}plain",
+    ] {
+        let selected = run_xml_default_ns(XML, xpath, U).expect(xpath);
+        assert_eq!(selected.iter().count(), 1, "for `{xpath}`");
+    }
+}
+
+// XPath 3.1 section 2: "The namespace URI value in a URIQualifiedName is
+// whitespace normalized according to the rules for the xs:anyURI type."
+// Whitespace at either end goes, and a run of it within is one space.
+#[test]
+fn test_braced_uri_literal_is_whitespace_normalized() {
+    const XML: &str = r#"<r xmlns="http://example.com/u"><a/><div/><x xmlns="a b"/></r>"#;
+    const U: &str = "http://example.com/u";
+    for (xpath, count) in [
+        ("/*/Q{ http://example.com/u }a", 1),
+        ("/*/Q{\thttp://example.com/u\r\n}a", 1),
+        ("/*/element(Q{ http://example.com/u }a)", 1),
+        // a keyword as the local name
+        ("/*/Q{ http://example.com/u }div", 1),
+        ("/*/Q{ http://example.com/u }*", 2),
+        ("/*/Q{a b}x", 1),
+        ("/*/Q{a  b}x", 1),
+        ("/*/Q{ a \t\n b }x", 1),
+        ("/*/Q{a  b}*", 1),
+        // Whitespace is that of XML: a no-break space is a character of
+        // the URI as any other.
+        ("/*/Q{\u{a0}http://example.com/u}a", 0),
+        // Whitespace alone is no namespace, as `Q{}` is, and such a name
+        // is read as one written without a prefix.
+        ("/*/Q{ }a", 1),
+    ] {
+        let selected = run_xml_default_ns(XML, xpath, U).expect(xpath);
+        assert_eq!(selected.iter().count(), count, "for `{xpath}`");
+    }
+    // so it takes no keyword as its local name
+    for xpath in [
+        "/*/Q{ }div",
+        "/*/Q{\t\n}div",
+        "/*/*/self::Q{  }div",
+        "Q{ }if(1)",
+    ] {
+        let error = run_xml_default_ns(XML, xpath, U).expect_err(xpath);
+        assert_eq!(error.error, error::ErrorValue::XPST0003, "for `{xpath}`");
+    }
+    // a function's name
+    let counted = run_xml_default_ns(
+        XML,
+        "string(Q{ http://www.w3.org/2005/xpath-functions\n}count((1, 2)) + Q{\thttp://www.w3.org/2005/xpath-functions }count#1(3))",
+        U,
+    )
+    .unwrap();
+    let counted = counted.iter().next().unwrap();
+    assert_eq!(counted.to_atomic().unwrap().to_string().unwrap(), "3");
+}
+
+// A string that is made a QName while an expression runs is a lexical
+// xs:QName, `prefix:local` or `local` (F&O 3.1 sections 10.1, 10.2 and
+// 19.1). It is not the text of an expression, where a name may be
+// written `Q{uri}local` and a comment may stand: upstream read it with
+// the parser of names in expressions, and so took both.
+#[test]
+fn test_a_qname_string_is_a_lexical_qname() {
+    // What `xpath` gives for the string `s`, which is also the value of
+    // the attribute `q`: `Q{uri}local/prefix` for a QName, the string of
+    // another value, or the name of the error.
+    fn outcome(s: &str, xpath: &str, default_namespaces: bool) -> String {
+        let attribute = s.replace('\t', "&#9;").replace('\n', "&#10;");
+        let result = if default_namespaces {
+            let xml = format!(r#"<e xmlns="urn:e" xmlns:p="urn:p" q="{attribute}"/>"#);
+            run_xml_default_ns(&xml, xpath, "urn:d")
+        } else {
+            let xml = format!(r#"<e xmlns:p="urn:p" q="{attribute}"/>"#);
+            run_xml_with_ns(&xml, xpath, &[("p", "urn:p")])
+        };
+        match result {
+            Ok(sequence) => {
+                let item = sequence.iter().next().unwrap();
+                item.to_atomic().unwrap().to_string().unwrap()
+            }
+            Err(error) => error.error.to_string(),
+        }
+    }
+    fn qname(expression: &str) -> String {
+        format!(
+            "let $q := {expression} return concat('Q{{', namespace-uri-from-QName($q), '}}', \
+             local-name-from-QName($q), '/', prefix-from-QName($q))"
+        )
+    }
+    let casts = |s: &str| {
+        [
+            qname(&format!("xs:QName('{s}')")),
+            qname(&format!("('{s}' cast as xs:QName)")),
+            qname(&format!("(xs:untypedAtomic('{s}') cast as xs:QName)")),
+        ]
+    };
+
+    // No lexical QName: a braced name, with a keyword or another local
+    // name, with and without whitespace in the braces; a comment; and
+    // what was refused before.
+    for s in [
+        "Q{u}a",
+        "Q{u}if",
+        "Q{}a",
+        "Q{}if",
+        "Q{ }ordinary",
+        "Q{ }if",
+        "Q{ u }a",
+        "Q{ u }if",
+        "Q{urn:p}a",
+        "Q{u}p:a",
+        "(:c:)a",
+        "a(:c:)",
+        "p:(:c:)a",
+        "p :a",
+        "a b",
+        "1a",
+        "p:a:b",
+        ":a",
+        "a:",
+        "",
+        "*",
+        "a\u{a0}",
+    ] {
+        let mut cases = casts(s).map(|xpath| (xpath, "FORG0001")).to_vec();
+        cases.extend([
+            (format!("string('{s}' castable as xs:QName)"), "false"),
+            (qname(&format!("QName('outer', '{s}')")), "FOCA0002"),
+            (qname(&format!("QName('', '{s}')")), "FOCA0002"),
+            (qname(&format!("QName((), '{s}')")), "FOCA0002"),
+            // the code upstream raises for a string that is no name
+            (qname(&format!("resolve-QName('{s}', /*)")), "XPST0003"),
+            // a general comparison casts the untyped value
+            ("string(/*/@q = QName('', 'a'))".to_string(), "FORG0001"),
+        ]);
+        for (xpath, expected) in cases {
+            for default_namespaces in [false, true] {
+                assert_eq!(
+                    outcome(s, &xpath, default_namespaces),
+                    expected,
+                    "for {s:?} in `{xpath}`, default namespaces: {default_namespaces}"
+                );
+            }
+        }
+    }
+
+    // A lexical QName, as before: a keyword is a name like any other, and
+    // the whitespace of XML at either end does not count. The columns are
+    // a cast, `fn:QName` with a namespace, and `fn:resolve-QName`.
+    const XML_NS: &str = "Q{http://www.w3.org/XML/1998/namespace}a/xml";
+    for (s, cast, constructed, resolved) in [
+        ("a", "Q{}a/", "Q{outer}a/", "Q{}a/"),
+        ("p:a", "Q{urn:p}a/p", "Q{outer}a/p", "Q{urn:p}a/p"),
+        ("if", "Q{}if/", "Q{outer}if/", "Q{}if/"),
+        ("p:if", "Q{urn:p}if/p", "Q{outer}if/p", "Q{urn:p}if/p"),
+        ("INF", "Q{}INF/", "Q{outer}INF/", "Q{}INF/"),
+        ("p:mod", "Q{urn:p}mod/p", "Q{outer}mod/p", "Q{urn:p}mod/p"),
+        ("a-b.c", "Q{}a-b.c/", "Q{outer}a-b.c/", "Q{}a-b.c/"),
+        ("\u{e9}", "Q{}\u{e9}/", "Q{outer}\u{e9}/", "Q{}\u{e9}/"),
+        (" a ", "Q{}a/", "Q{outer}a/", "Q{}a/"),
+        // `fn:QName` takes the prefix from the string as it is given, so
+        // whitespace before a prefix is refused there, as upstream
+        ("\tp:a\n", "Q{urn:p}a/p", "FOCA0002", "Q{urn:p}a/p"),
+        // a prefix that is not bound: the codes are upstream's
+        ("x:a", "FORG0001", "Q{outer}a/x", "XPST0081"),
+        ("xml:a", XML_NS, "Q{outer}a/xml", XML_NS),
+    ] {
+        for xpath in casts(s) {
+            assert_eq!(outcome(s, &xpath, false), cast, "for {s:?} in `{xpath}`");
+        }
+        let xpath = format!("string('{s}' castable as xs:QName)");
+        let castable = if cast == "FORG0001" { "false" } else { "true" };
+        assert_eq!(outcome(s, &xpath, false), castable, "for {s:?}");
+        let xpath = qname(&format!("QName('outer', '{s}')"));
+        assert_eq!(outcome(s, &xpath, false), constructed, "for {s:?}");
+        let xpath = qname(&format!("resolve-QName('{s}', /*)"));
+        assert_eq!(outcome(s, &xpath, false), resolved, "for {s:?}");
+    }
+    // a name without a prefix takes the default element namespace: the
+    // static one in a cast, the element's in `fn:resolve-QName`
+    for (xpath, expected) in [
+        (qname("xs:QName('a')"), "Q{urn:d}a/"),
+        (qname("resolve-QName('a', /*)"), "Q{urn:e}a/"),
+        (qname("resolve-QName(' p:if ', /*)"), "Q{urn:p}if/p"),
+    ] {
+        assert_eq!(outcome("a", &xpath, true), expected, "for `{xpath}`");
+    }
+    assert_eq!(
+        outcome("p:a", "string(/*/@q = QName('urn:p', 'a'))", false),
+        "true"
+    );
+    assert_eq!(
+        outcome(" a\n", "string(/*/@q = QName('', 'a'))", false),
+        "true"
+    );
+}
+
+// XPath 3.1 section 2: "It is a static error [err:XQST0070] if the
+// namespace URI for an EQName is http://www.w3.org/2000/xmlns/." The URI
+// is the normalized one, and a name is in that namespace however it is
+// written: with the URI in braces, or with a prefix a host bound to it.
+// That a host can bind a prefix to it at all is a known departure from
+// XPath 3.1 Appendix F, which makes a prefix other than `xmlns` bound to
+// that URI XQST0070: the binding is taken, and a name written with it is
+// refused.
+#[test]
+fn test_a_name_in_the_xmlns_namespace_is_an_error() {
+    const XML: &str = r#"<r><a b="1"/></r>"#;
+    const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+    let bound = [("p", XMLNS)];
+    let braced = [
+        format!("Q{{{XMLNS}}}"),
+        format!("Q{{ {XMLNS}}}"),
+        format!("Q{{\t{XMLNS}\n}}"),
+    ];
+    for spelled in braced.iter().cloned().chain(["p:".to_string()]) {
+        for (before, name, after) in [
+            ("/*/", "a", ""),
+            ("/*/element(", "a", ")"),
+            ("/*/attribute(", "b", ")"),
+            ("/*/*/@", "b", ""),
+            ("/*/child::", "a", ""),
+            ("$", "v", ""),
+            ("let $", "v", " := 17 return 2"),
+            ("for $", "v", " in 17 return 2"),
+            ("function($", "v", ") { 1 }"),
+            ("", "f", "()"),
+            ("", "if", "(1)"),
+            ("", "f", "#0"),
+            ("1 => ", "f", "()"),
+            ("1 instance of ", "t", ""),
+            ("1 treat as ", "t", ""),
+            ("1 cast as ", "t", ""),
+            ("1 castable as ", "t", ""),
+            ("function($v as ", "t", ") { 1 }"),
+        ] {
+            let xpath = format!("{before}{spelled}{name}{after}");
+            let error = run_xml_with_ns(XML, &xpath, &bound).expect_err(&xpath);
+            assert_eq!(error.error, error::ErrorValue::XQST0070, "for `{xpath}`");
+            // the position is the name
+            let span = error.span.expect("a position");
+            assert_eq!(
+                &xpath[span.range()],
+                format!("{spelled}{name}"),
+                "for `{xpath}`"
+            );
+        }
+    }
+    // A wildcard with a braced URI is no EQName, and no prefix is bound:
+    // it selects what is in that namespace, which is nothing.
+    for spelled in &braced {
+        let xpath = format!("/*/{spelled}*");
+        assert_eq!(run_xml(XML, &xpath).unwrap().iter().count(), 0);
+    }
+    // KNOWN DEPARTURE, not the rule: the wildcard `p:*` under a prefix
+    // bound to that namespace selects nothing where XPath 3.1 Appendix F
+    // has XQST0070 for the binding. A wildcard is no name the parser
+    // makes, so the check of names does not see it, and the binding of a
+    // host is not refused where the static context is built. This holds
+    // what happens until that is decided; it is not what should happen.
+    assert_eq!(
+        run_xml_with_ns(XML, "/*/p:*", &bound)
+            .unwrap()
+            .iter()
+            .count(),
+        0
+    );
+    // the variable is not bound, under either spelling of its use
+    for xpath in [
+        "let $p:x := 17 return $p:x".to_string(),
+        format!("let $x := 17 return $Q{{{XMLNS}}}x"),
+    ] {
+        let error = run_xml_with_ns(XML, &xpath, &bound).expect_err(&xpath);
+        assert_eq!(error.error, error::ErrorValue::XQST0070, "for `{xpath}`");
+    }
+    // another namespace of XML is not refused
+    for xpath in ["/*/Q{http://www.w3.org/XML/1998/namespace}a", "/*/xml:a"] {
+        assert_eq!(run_xml(XML, xpath).unwrap().iter().count(), 0);
+    }
+}
+
+// An error inside a kind test, a map test, an array test or a function
+// test of a sequence type is that error at its own place, as it is in a
+// step: a name such as `element` before `(` is not then read as the name
+// of an atomic type, which would be XPST0051 at `element`.
+#[test]
+fn test_an_error_inside_a_test_of_a_sequence_type_is_its_own() {
+    const XML: &str = r#"<r><a b="1"/></r>"#;
+    const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+    let name = format!("Q{{{XMLNS}}}n");
+    for (before, after) in [
+        // what the same text is in a step
+        ("/*/self::element(", ")"),
+        ("/*/attribute::attribute(", ")"),
+        ("1 instance of element(", ")"),
+        ("1 instance of attribute(", ")"),
+        ("1 instance of schema-element(", ")"),
+        ("1 instance of schema-attribute(", ")"),
+        ("1 instance of document-node(element(", "))"),
+        ("1 instance of element(a, ", ")"),
+        ("1 instance of attribute(a, ", ")"),
+        ("1 instance of array(element(", "))"),
+        ("1 instance of map(", ", item())"),
+        ("1 instance of map(xs:string, element(", "))"),
+        ("1 instance of function(element(", ")) as item()"),
+        ("1 instance of function() as element(", ")"),
+        ("1 instance of (element(", "))"),
+        ("1 instance of element(", ")+"),
+        ("1 treat as element(", ")"),
+        ("function($v as element(", ")) { 1 }"),
+        ("function() as element(", ") { 1 }"),
+    ] {
+        let xpath = format!("{before}{name}{after}");
+        let error = run_xml(XML, &xpath).expect_err(&xpath);
+        assert_eq!(error.error, error::ErrorValue::XQST0070, "for `{xpath}`");
+        let span = error.span.expect("a position");
+        assert_eq!(&xpath[span.range()], name, "for `{xpath}`");
+    }
+    // A type that is not known is XPST0051 at its own name, inside a test
+    // too; and a name no `(` follows is the name of a type.
+    for (xpath, at) in [
+        ("1 instance of element(a, xs:nope)", "xs:nope"),
+        ("1 instance of attribute(a, xs:nope)", "xs:nope"),
+        (
+            "1 instance of document-node(element(a, xs:nope))",
+            "xs:nope",
+        ),
+        ("1 instance of array(xs:nope)", "xs:nope"),
+        ("1 instance of map(xs:nope, item())", "xs:nope"),
+        ("1 instance of map(xs:string, xs:nope)", "xs:nope"),
+        ("1 instance of function(xs:nope) as item()", "xs:nope"),
+        ("1 instance of function() as xs:nope", "xs:nope"),
+        ("1 instance of xs:nope", "xs:nope"),
+        ("1 instance of nope", "nope"),
+        ("1 instance of element", "element"),
+        ("1 instance of attribute+", "attribute"),
+        ("1 instance of array", "array"),
+        ("1 instance of map", "map"),
+        ("1 instance of item", "item"),
+        ("1 instance of function", "function"),
+        ("1 instance of empty-sequence", "empty-sequence"),
+        ("1 instance of array(element)", "element"),
+    ] {
+        let error = run_xml(XML, xpath).expect_err(xpath);
+        assert_eq!(error.error, error::ErrorValue::XPST0051, "for `{xpath}`");
+        let span = error.span.expect("a position");
+        assert_eq!(&xpath[span.range()], at, "for `{xpath}`");
+    }
+    // what is wrong in the syntax of a test is XPST0003, where it is
+    for (xpath, at) in [
+        ("1 instance of element(1)", "1"),
+        ("1 instance of text(a)", "a"),
+        ("1 instance of item(a)", "a"),
+        ("1 instance of empty-sequence(a)", "a"),
+        ("1 instance of node(1)", "1"),
+        ("1 instance of comment(x)", "x"),
+        ("1 instance of namespace-node(x)", "x"),
+        ("1 instance of processing-instruction(1)", "1"),
+        ("1 instance of document-node(a)", "a"),
+        ("1 instance of schema-element(1)", "1"),
+        ("1 instance of schema-attribute(1)", "1"),
+        ("1 instance of attribute(1)", "1"),
+        ("1 instance of function(1) as item()", "1"),
+        ("1 instance of map(xs:string)", ")"),
+        ("1 instance of array()", ")"),
+    ] {
+        let error = run_xml(XML, xpath).expect_err(xpath);
+        assert_eq!(error.error, error::ErrorValue::XPST0003, "for `{xpath}`");
+        let span = error.span.expect("a position");
+        assert_eq!(&xpath[span.range()], at, "for `{xpath}`");
+    }
+    // and what was a type or a test still is
+    for (xpath, expected) in [
+        ("string(1 instance of xs:integer)", "true"),
+        ("string(/*/a instance of element(a))", "true"),
+        (
+            "string(/*/a/@b instance of attribute(b, xs:untypedAtomic))",
+            "true",
+        ),
+        ("string([/*/a] instance of array(element()))", "true"),
+        (
+            "string(map { 'k': 1 } instance of map(xs:string, item()))",
+            "true",
+        ),
+        ("string(1 instance of empty-sequence())", "false"),
+    ] {
+        let result = run_xml(XML, xpath).expect(xpath);
+        assert_eq!(
+            result
+                .iter()
+                .map(|item| item.to_atomic().unwrap().to_string().unwrap())
+                .collect::<String>(),
+            expected,
+            "for `{xpath}`"
+        );
+    }
+}

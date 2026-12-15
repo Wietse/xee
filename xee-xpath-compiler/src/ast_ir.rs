@@ -1,10 +1,36 @@
 use std::iter;
 
+use ahash::HashMap;
+use xee_interpreter::declared::DeclaredFunctionId;
 use xee_interpreter::{context, error, error::Error, function, xml};
 use xee_ir::{ir, ir::AtomS, Binding, Bindings, Variables};
 use xee_schema_type::Xs;
 use xee_xpath_ast::{ast, ast::Span, span::Spanned, FN_NAMESPACE};
 use xot::xmlname::NameStrInfo;
+
+/// The declared functions the expressions lowered so far reach, each at a
+/// place of its own in the program that will hold them, in the order they
+/// were first named. A function is lowered once, whoever names it.
+#[derive(Debug, Default)]
+pub struct DeclaredReach {
+    places: HashMap<DeclaredFunctionId, usize>,
+    functions: Vec<DeclaredFunctionId>,
+}
+
+impl DeclaredReach {
+    /// The place of `id`, taken now if nothing named the function before.
+    fn place(&mut self, id: DeclaredFunctionId) -> usize {
+        *self.places.entry(id).or_insert_with(|| {
+            self.functions.push(id);
+            self.functions.len() - 1
+        })
+    }
+
+    /// The functions reached, by place.
+    pub(crate) fn functions(&self) -> &[DeclaredFunctionId] {
+        &self.functions
+    }
+}
 
 #[derive(Debug)]
 pub struct IrConverter<'a> {
@@ -12,6 +38,9 @@ pub struct IrConverter<'a> {
     static_context: &'a context::StaticContext,
     fn_position: ast::Name,
     fn_last: ast::Name,
+    // Without it no declared function is known, and a call of one is
+    // `err:XPST0017`: the caller compiles no declared function.
+    declared: Option<&'a mut DeclaredReach>,
 }
 
 impl<'a> IrConverter<'a> {
@@ -25,6 +54,21 @@ impl<'a> IrConverter<'a> {
                 String::new(),
             ),
             fn_last: ast::Name::new("last".to_string(), FN_NAMESPACE.to_string(), String::new()),
+            declared: None,
+        }
+    }
+
+    /// A converter that knows the declared functions of the static
+    /// context: a call of one, or a reference to one, takes it a place in
+    /// `reach`, and the caller has to lower and compile what `reach` holds.
+    pub(crate) fn with_declared(
+        variables: &'a mut Variables,
+        static_context: &'a context::StaticContext,
+        reach: &'a mut DeclaredReach,
+    ) -> Self {
+        Self {
+            declared: Some(reach),
+            ..Self::new(variables, static_context)
         }
     }
 
@@ -739,29 +783,24 @@ impl<'a> IrConverter<'a> {
         // unfortunately this can generate a type error instead of a 'context absent'
         // error in some circumstances, but we can live with that for now as it's
         // much more efficient
-        if ast.name.value == self.fn_position {
-            if arity != 0 {
-                // advice: format!("Either the function name {:?} does not exist, or you are calling it with the wrong number of arguments ({})", ast.name, arity),
-                return Err(Error::XPST0017.with_ast_span(span));
+        //
+        // At another arity the name is looked up as any other is: there
+        // is no such built-in, so the call is XPST0017, unless a declared
+        // function was given that name, whose error the call then reports.
+        if arity == 0 {
+            if ast.name.value == self.fn_position {
+                return self.variables.fn_position(span);
+            } else if ast.name.value == self.fn_last {
+                return self.variables.fn_last(span);
             }
-            return self.variables.fn_position(span);
-        } else if ast.name.value == self.fn_last {
-            if arity != 0 {
-                // advice: format!("Either the function name {:?} does not exist, or you are calling it with the wrong number of arguments ({})", ast.name, arity),
-                return Err(Error::XPST0017.with_ast_span(span));
-            }
-            return self.variables.fn_last(span);
         }
 
         // advice: format!("Either the function name {:?} does not exist, or you are calling it with the wrong number of arguments ({})", ast.name, arity),
-        let static_function_id = self
-            .static_context
-            .function_id_by_name(&ast.name.value, arity as u8)
-            .ok_or(Error::XPST0017.with_ast_span(span))?;
         // TODO we don't know yet how to get the proper span here
         let empty_span = (0..0).into();
-        let mut static_function_ref_bindings =
-            self.static_function_ref(static_function_id, empty_span);
+        let mut static_function_ref_bindings = self
+            .function_ref(&ast.name.value, arity as u8, empty_span)
+            .ok_or(Error::XPST0017.with_ast_span(span))?;
         let atom = static_function_ref_bindings.atom();
         let (arg_bindings, atoms) = self.args(&ast.arguments)?;
         let expr = ir::Expr::FunctionCall(ir::FunctionCall { atom, args: atoms });
@@ -777,11 +816,26 @@ impl<'a> IrConverter<'a> {
         span: Span,
     ) -> error::SpannedResult<Bindings> {
         // advice: format!("Either the function name {:?} does not exist, or you are calling it with the wrong number of arguments ({})", ast.name, ast.arity),
-        let static_function_id = self
+        self.function_ref(&ast.name.value, ast.arity, span)
+            .ok_or(Error::XPST0017.with_ast_span(span))
+    }
+
+    /// The function of this name and arity in the static context, as a
+    /// function item: a built-in or an extension function, or else a
+    /// declared function, which is one of the program's own functions. The
+    /// three share no name and arity.
+    fn function_ref(&mut self, name: &ast::Name, arity: u8, span: Span) -> Option<Bindings> {
+        if let Some(static_function_id) = self.static_context.function_id_by_name(name, arity) {
+            return Some(self.static_function_ref(static_function_id, span));
+        }
+        let reach = self.declared.as_mut()?;
+        let id = self
             .static_context
-            .function_id_by_name(&ast.name.value, ast.arity)
-            .ok_or(Error::XPST0017.with_ast_span(span))?;
-        Ok(self.static_function_ref(static_function_id, span))
+            .declared_functions()?
+            .id_by_name(name, arity)?;
+        let atom = ir::Atom::Const(ir::Const::DeclaredFunctionReference(reach.place(id)));
+        let expr = ir::Expr::Atom(Spanned::new(atom, span));
+        Some(Bindings::new(self.variables.new_binding(expr, span)))
     }
 
     fn static_function_ref(

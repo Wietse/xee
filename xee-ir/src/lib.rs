@@ -9,7 +9,10 @@ mod variables;
 
 pub use binding::{Binding, Bindings};
 pub use builder::FunctionBuilder;
-pub use compile::{compile_xpath, compile_xslt};
+pub use compile::{
+    compile_declared_function, compile_xpath, compile_xpath_with_declared, compile_xslt,
+    MAX_DECLARED_FUNCTIONS,
+};
 pub use declaration_compiler::ModeIds;
 pub use function_compiler::FunctionCompiler;
 

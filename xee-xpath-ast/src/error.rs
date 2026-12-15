@@ -14,6 +14,10 @@ pub enum ParserError {
     ArityOverflow { span: Span },
     UnknownType { span: Span, name: ast::Name },
     IllegalFunctionInPattern { span: Span, name: ast::Name },
+    // A name in the namespace of `xmlns`, written `Q{uri}local` or with a
+    // prefix bound to it: no name is in it (XPath 3.1 section 2,
+    // err:XQST0070).
+    XmlnsNamespace { span: Span },
 }
 
 impl ParserError {
@@ -25,6 +29,7 @@ impl ParserError {
             Self::ArityOverflow { span } => *span,
             Self::UnknownType { span, .. } => *span,
             Self::IllegalFunctionInPattern { span, .. } => *span,
+            Self::XmlnsNamespace { span } => *span,
         }
     }
 
@@ -37,6 +42,7 @@ impl ParserError {
             ArityOverflow { span } => span,
             UnknownType { span, .. } => span,
             IllegalFunctionInPattern { span, .. } => span,
+            XmlnsNamespace { span } => span,
         };
         *span = Span::new(span.start + start, span.end + start);
         self
@@ -58,6 +64,16 @@ where
         _found: Option<MaybeRef<'a, I::Token>>,
         span: I::Span,
     ) -> Self {
+        // The span of a place between two tokens, or after the last one,
+        // runs from the start of what follows back to the end of what came
+        // before: where whitespace lies between, its end is before its
+        // start. The place is where what follows starts, the end of the
+        // text if nothing does.
+        let span = if span.start > span.end {
+            Span::new(span.start, span.start)
+        } else {
+            span
+        };
         Self::ExpectedFound { span }
     }
 }

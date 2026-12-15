@@ -5,10 +5,10 @@ use xot::xmlname::NameStrInfo;
 use xot::Xot;
 
 use xee_name::{Name, Namespaces};
-use xee_xpath_ast::parse_name;
 use xee_xpath_macros::xpath_fn;
 
 use crate::atomic;
+use crate::atomic::lexical_qname;
 use crate::error;
 use crate::function::StaticFunctionDescription;
 use crate::interpreter::Interpreter;
@@ -25,8 +25,16 @@ fn resolve_qname(
         // that used NamespaceLookup instead of Namespaces, but that requires a lot
         // of generics we're not ready for at this point.
         let namespaces = element_namespaces(node, interpreter.xot());
-        let name = parse_name(qname, &namespaces)?.value;
-        // parse_name doesn't put in the default namespace if necessary, so we do it here
+        // TODO: these are the codes upstream raised, those of a name in
+        // the text of an expression. F&O 3.1 section 10.2.1 has FOCA0002
+        // and FONS0004.
+        let name = lexical_qname(
+            qname,
+            &namespaces,
+            error::Error::XPST0003,
+            error::Error::XPST0081,
+        )?;
+        // a name without a prefix is in the element's default namespace
         let name = name.with_default_namespace(namespaces.default_element_namespace());
         Ok(Some(name.into()))
     } else {
@@ -79,11 +87,13 @@ fn qname(param_uri: Option<&str>, param_qname: &str) -> error::Result<atomic::At
     let pairs = HashMap::from_iter(pairs);
     // TODO: see efficiency note for resolve-QName
     let namespaces = Namespaces::new(pairs, "".to_string(), "".to_string());
-    let name = parse_name(param_qname, &namespaces)
-        .map_err(|_| error::Error::FOCA0002)?
-        .value;
-    // TODO: the parser should do this already
-    // put in default namespace if required
+    let name = lexical_qname(
+        param_qname,
+        &namespaces,
+        error::Error::FOCA0002,
+        error::Error::FOCA0002,
+    )?;
+    // a name without a prefix is in the namespace given
     if name.namespace().is_empty() && !param_uri.is_empty() {
         Ok(name.with_default_namespace(param_uri).into())
     } else {

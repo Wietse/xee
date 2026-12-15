@@ -2,10 +2,9 @@ use std::sync::LazyLock;
 
 use xee_regex::{Budget, Regex};
 
-use xee_xpath_ast::parse_name;
+use xee_name::{Name, Namespaces};
 
 use crate::atomic;
-use crate::context;
 use crate::error;
 use crate::regex_limits::fixed_pattern_steps;
 
@@ -73,6 +72,45 @@ static NC_NAME_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("Invalid regex")
 });
+
+/// The name a string stands for as a lexical `xs:QName`: `prefix:local` or
+/// `local`, each an NCName (XML Schema Part 2, 3.2.18; Namespaces in XML,
+/// `QName`), with the whitespace of XML at either end dropped. A prefix is
+/// resolved in `namespaces`; a name without one is in no namespace, and
+/// the caller gives it a default one where it has one.
+///
+/// Every string that becomes a QName while an expression runs is read
+/// here: by a cast, by `fn:QName` and by `fn:resolve-QName`. It is not
+/// read as a name in the text of an expression is: a string is never a
+/// `Q{uri}local`, and holds no comment.
+///
+/// `not_lexical` is the error of a string that is no such name, and
+/// `unknown_prefix` that of a prefix `namespaces` does not bind: the
+/// three callers differ in them.
+pub(crate) fn lexical_qname(
+    s: &str,
+    namespaces: &Namespaces,
+    not_lexical: error::Error,
+    unknown_prefix: error::Error,
+) -> error::Result<Name> {
+    let s = s.trim_matches([' ', '\t', '\n', '\r']);
+    let (prefix, local_name) = match s.split_once(':') {
+        Some((prefix, local_name)) => (Some(prefix), local_name),
+        None => (None, s),
+    };
+    for ncname in prefix.into_iter().chain([local_name]) {
+        if !fixed_match(&NC_NAME_REGEX, ncname)? {
+            return Err(not_lexical);
+        }
+    }
+    match prefix {
+        Some(prefix) => Name::prefixed(prefix, local_name, |prefix| {
+            namespaces.by_prefix(prefix).map(str::to_string)
+        })
+        .map_err(|_| unknown_prefix),
+        None => Ok(Name::name(local_name)),
+    }
+}
 
 impl atomic::Atomic {
     pub(crate) fn cast_to_string(self) -> atomic::Atomic {
@@ -157,36 +195,26 @@ impl atomic::Atomic {
         self.cast_to_ncname_helper(atomic::StringType::ENTITY)
     }
 
-    pub(crate) fn cast_to_qname(
-        self,
-        static_context: &context::StaticContext,
-    ) -> error::Result<atomic::Atomic> {
+    /// `namespaces` are the statically known namespaces of the expression
+    /// the cast is written in: a string's or an untyped value's prefix is
+    /// resolved in them.
+    pub(crate) fn cast_to_qname(self, namespaces: &Namespaces) -> error::Result<atomic::Atomic> {
         match self {
             atomic::Atomic::QName(_) => Ok(self.clone()),
             atomic::Atomic::String(_, s) | atomic::Atomic::Untyped(s) => {
                 // https://www.w3.org/TR/xpath-functions-31/#constructor-qname-notation
-                let namespaces = static_context.namespaces();
-                let name = parse_name(&s, namespaces);
-                match name {
-                    Ok(name) => {
-                        let name = name.value;
-                        if name.in_default_namespace() {
-                            // we deliberately do not parse Qualified names, as they are not
-                            // legal for xs:QName
-                            Err(error::Error::FORG0001)
-                        } else {
-                            Ok(atomic::Atomic::QName(
-                                name.with_default_namespace(namespaces.default_element_namespace())
-                                    .into(),
-                            ))
-                        }
-                    }
-                    // TODO: We really want to distinguish between parse errors
-                    // and namespace lookup errors, which should be a FONS0004 error
-                    // This requires the parser to be modified so it retains that
-                    // information.
-                    Err(_) => Err(error::Error::FORG0001),
-                }
+                // TODO: a prefix that is not bound should be a FONS0004
+                // error.
+                let name = lexical_qname(
+                    &s,
+                    namespaces,
+                    error::Error::FORG0001,
+                    error::Error::FORG0001,
+                )?;
+                Ok(atomic::Atomic::QName(
+                    name.with_default_namespace(namespaces.default_element_namespace())
+                        .into(),
+                ))
             }
             _ => Err(error::Error::XPTY0004),
         }

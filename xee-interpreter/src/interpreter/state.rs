@@ -270,7 +270,7 @@ impl<'a> State<'a> {
         arity: usize,
     ) -> error::Result<()> {
         if self.frames.len() >= self.frames.capacity() {
-            return Err(error::Error::StackOverflow);
+            return Err(error::Error::CallDepthExceeded);
         }
         self.frames.push(Frame {
             function: function_id,

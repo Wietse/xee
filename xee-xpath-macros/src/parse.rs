@@ -142,6 +142,10 @@ fn format_parser_error(error: &ParserError, signature: &str) -> String {
             "{prefix}: `{}` cannot appear in this context (at byte position {start}..{end})",
             name.full_name()
         ),
+        ParserError::XmlnsNamespace { .. } => format!(
+            "{prefix}: `{region}` is a name in the namespace of xmlns (at byte position \
+             {start}..{end})"
+        ),
     }
 }
 

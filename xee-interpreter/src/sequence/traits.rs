@@ -1,3 +1,4 @@
+use xee_name::Namespaces;
 use xot::Xot;
 
 use crate::{
@@ -151,6 +152,7 @@ where
         other: &'a impl SequenceExt<'a, J>,
         op: O,
         context: &'a context::DynamicContext,
+        namespaces: &'a Namespaces,
         xot: &'a Xot,
     ) -> error::Result<bool>
     where
@@ -169,9 +171,15 @@ where
         // if the lower bound of a is smaller than that of b, we invert the comparison
         // so that a (a smaller sequence) is actually collected and then compared with.
         if a_lower_bound < b_lower_bound {
-            comparison::general_comparison(b_atomized, a_atomized, context, O::arguments_inverted())
+            comparison::general_comparison(
+                b_atomized,
+                a_atomized,
+                context,
+                namespaces,
+                O::arguments_inverted(),
+            )
         } else {
-            comparison::general_comparison(a_atomized, b_atomized, context, op)
+            comparison::general_comparison(a_atomized, b_atomized, context, namespaces, op)
         }
     }
 

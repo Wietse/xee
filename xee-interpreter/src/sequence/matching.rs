@@ -91,7 +91,7 @@ impl Sequence {
                 Xs::QName | Xs::Notation => {
                     return Err(error::Error::XPTY0117);
                 }
-                _ => atom.cast_to_schema_type(xs, context)?,
+                _ => atom.cast_to_schema_type(xs, context.namespaces())?,
             }
         } else {
             atom

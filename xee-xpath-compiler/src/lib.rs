@@ -10,4 +10,4 @@ pub use xee_interpreter::interpreter::Runnable;
 pub use xee_interpreter::{atomic, context, error, interpreter, occurrence, sequence, string, xml};
 
 pub use crate::ast_ir::IrConverter;
-pub use crate::compile::{compile, parse};
+pub use crate::compile::{check_declared_functions, compile, parse, DeclaredFunctionCheck};

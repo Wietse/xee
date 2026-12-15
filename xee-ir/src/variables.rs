@@ -18,6 +18,13 @@ enum ContextItem {
 pub struct Variables {
     counter: usize,
     variables: HashMap<ast::Name, ir::Name>,
+    // The variables in scope for every part of a body that is lowered part
+    // by part (a declared function's parameters and steps). `variables`
+    // then holds the names bound inside the part being lowered, and is
+    // emptied when the part ends: a variable's name is unique within one
+    // parse only, so a name bound inside one part must not be found by a
+    // reference in a later one.
+    outer: HashMap<ast::Name, ir::Name>,
     context_scope: Vec<ContextItem>,
 }
 
@@ -26,8 +33,23 @@ impl Variables {
         Self {
             counter: 0,
             variables: HashMap::new(),
+            outer: HashMap::new(),
             context_scope: Vec::new(),
         }
+    }
+
+    /// Bind `name` for every part lowered from here on, hiding an earlier
+    /// binding of it.
+    pub fn bind_outer(&mut self, name: &ast::Name) -> ir::Name {
+        let ir_name = self.new_name();
+        self.outer.insert(name.clone(), ir_name.clone());
+        ir_name
+    }
+
+    /// End the part being lowered: the names bound inside it are no longer
+    /// known.
+    pub fn end_part(&mut self) {
+        self.variables = HashMap::new();
     }
 
     pub fn new_binding(&mut self, expr: ir::Expr, span: Span) -> Binding {
@@ -96,6 +118,7 @@ impl Variables {
         let ir_name = self
             .variables
             .get(name)
+            .or_else(|| self.outer.get(name))
             .ok_or(Error::XPST0008.with_ast_span(span))?;
         Ok(Bindings::new(Binding::new(
             ir_name.clone(),

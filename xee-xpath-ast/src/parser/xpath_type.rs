@@ -46,14 +46,41 @@ where
         .ignore_then(empty_call.clone())
         .to(ast::ItemType::Item)
         .boxed();
-    let item_type_atomic_or_union = eqname.clone().try_map(|name, _span| {
-        Ok(ast::ItemType::AtomicOrUnionType(
-            name_to_xs(&name.value).map_err(|_| ParserError::UnknownType {
-                name: name.value.clone(),
-                span: name.span,
-            })?,
-        ))
-    });
+    // The name of a type is tried after the tests below, and one of the
+    // names that start a test, with `(` after it, is no name of a type
+    // (XPath 3.1 A.3, the reserved function names): it is not tried as
+    // one. The test has failed by then, and its error is the one to
+    // report, at its own place inside the parentheses. The error of an
+    // unknown type would replace it, at the name before the `(`.
+    let a_test_starts = one_of([
+        Token::Array,
+        Token::Attribute,
+        Token::Comment,
+        Token::DocumentNode,
+        Token::Element,
+        Token::EmptySequence,
+        Token::Function,
+        Token::Item,
+        Token::Map,
+        Token::NamespaceNode,
+        Token::Node,
+        Token::ProcessingInstruction,
+        Token::SchemaAttribute,
+        Token::SchemaElement,
+        Token::Text,
+    ])
+    .then(just(Token::LeftParen));
+    let item_type_atomic_or_union =
+        a_test_starts
+            .not()
+            .ignore_then(eqname.clone().try_map(|name, _span| {
+                Ok(ast::ItemType::AtomicOrUnionType(
+                    name_to_xs(&name.value).map_err(|_| ParserError::UnknownType {
+                        name: name.value.clone(),
+                        span: name.span,
+                    })?,
+                ))
+            }));
 
     let any_function_test = just(Token::Function)
         .ignore_then(

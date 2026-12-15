@@ -1,3 +1,5 @@
+use xee_name::Namespaces;
+
 use crate::atomic;
 use crate::atomic::AtomicCompare;
 use crate::context;
@@ -9,6 +11,7 @@ pub(crate) fn general_comparison<O>(
     a_atoms: impl Iterator<Item = error::Result<atomic::Atomic>>,
     b_atoms: impl Iterator<Item = error::Result<atomic::Atomic>>,
     context: &context::DynamicContext,
+    namespaces: &Namespaces,
     _op: O,
 ) -> error::Result<bool>
 where
@@ -20,7 +23,7 @@ where
     for a in a_atoms {
         let a = a?;
         for b in b_atoms.iter() {
-            let (a, b) = cast(a.clone(), b.clone(), context.static_context())?;
+            let (a, b) = cast(a.clone(), b.clone(), namespaces)?;
             // 2c do value comparison
             if O::atomic_compare(
                 a,
@@ -39,7 +42,7 @@ where
 fn cast(
     a: atomic::Atomic,
     b: atomic::Atomic,
-    context: &context::StaticContext,
+    namespaces: &Namespaces,
 ) -> error::Result<(atomic::Atomic, atomic::Atomic)> {
     Ok(match (&a, &b) {
         // step 2a: if both are untyped atomic, cast them both to string
@@ -54,7 +57,7 @@ fn cast(
                 a.cast_to_double()?
             } else {
                 // step 2biv: in all other cases, cast untyped to primitive base type of other
-                a.cast_to_schema_type_of(&b, context)?
+                a.cast_to_schema_type_of(&b, namespaces)?
             };
             (a, b)
         }
@@ -63,7 +66,7 @@ fn cast(
                 b.cast_to_double()?
             } else {
                 // step 2biv: in all other cases, cast untyped to primitive base type of other
-                b.cast_to_schema_type_of(&a, context)?
+                b.cast_to_schema_type_of(&a, namespaces)?
             };
             (a, b)
         } // step 2bii & 2biii skipped until we have datetime stuff

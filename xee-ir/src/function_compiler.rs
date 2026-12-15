@@ -1,5 +1,6 @@
 use ibig::{ibig, IBig};
 
+use xee_interpreter::declared::DeclaredPart;
 use xee_interpreter::error::Error;
 use xee_interpreter::function::FunctionRule;
 use xee_interpreter::interpreter::instruction::Instruction;
@@ -126,6 +127,14 @@ impl<'a> FunctionCompiler<'a> {
                             context_names.as_ref(),
                             span,
                         )?;
+                    }
+                    ir::Const::DeclaredFunctionReference(place) => {
+                        // The declared functions of a program are its first
+                        // functions, in the order of their places, and
+                        // close over nothing.
+                        let function_id =
+                            u16::try_from(*place).map_err(|_| Error::XPDY0130.with_span(span))?;
+                        self.builder.emit(Instruction::Closure(function_id), span);
                     }
                 };
                 Ok(())
@@ -365,6 +374,64 @@ impl<'a> FunctionCompiler<'a> {
             self.compile_variable(name, span)?;
         }
         self.builder.add_function(function, span)
+    }
+
+    /// Compile a declared function. `self` is a compiler made for it
+    /// alone, with scopes of its own: its body sees its parameters and its
+    /// steps, and nothing of the expression that calls it.
+    ///
+    /// The steps are bound in order, as a chain of `let` is: each value
+    /// stays on the stack under its name until the output is evaluated.
+    /// Each part is compiled as a stretch of its own, so that the code says
+    /// which text it was written in. An error comes back with the part it
+    /// was raised in, its span a position in that part's text.
+    pub(crate) fn compile_declared_function(
+        mut self,
+        function: &ir::DeclaredFunction,
+    ) -> Result<function::InlineFunction, (error::SpannedError, DeclaredPart)> {
+        let no_span: SourceSpan = (0..0).into();
+        self.builder.begin_declared(function.id);
+        self.scopes.push_scope();
+        for param in &function.params {
+            self.scopes.push_name(&param.name);
+        }
+        for (index, step) in function.steps.iter().enumerate() {
+            let part = DeclaredPart::Step(index);
+            self.builder
+                .begin_declared_part(part, step.namespaces.clone());
+            self.compile_expr(&step.expr)
+                .map_err(|error| (error, part))?;
+            self.builder.end_declared_part();
+            self.scopes.push_name(&step.name);
+        }
+        self.builder
+            .begin_declared_part(DeclaredPart::Output, function.output_namespaces.clone());
+        self.compile_expr(&function.output)
+            .map_err(|error| (error, DeclaredPart::Output))?;
+        self.builder.end_declared_part();
+        // what is left belongs to no text: the steps' values are dropped,
+        // and the result is converted to the declared type and returned
+        self.builder
+            .begin_declared_part(DeclaredPart::Signature, function.output_namespaces.clone());
+        for _ in &function.steps {
+            self.builder.emit(Instruction::LetDone, no_span);
+            self.scopes.pop_name();
+        }
+        for _ in &function.params {
+            self.scopes.pop_name();
+        }
+        self.scopes.pop_scope();
+        let signature = function::Signature::new(
+            function
+                .params
+                .iter()
+                .map(|param| param.type_.clone())
+                .collect(),
+            function.return_type.clone(),
+        );
+        self.builder
+            .finish_with_signature("declared".to_string(), signature, no_span)
+            .map_err(|error| (error, DeclaredPart::Signature))
     }
 
     pub(crate) fn compile_function_definition(

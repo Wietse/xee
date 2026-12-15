@@ -1767,15 +1767,6 @@ K2-SeqExprCastable-2
 = prod-DirElemContent.whitespace
 = prod-DirectConstructor
 = prod-EQName
-eqname-020
-eqname-021
-eqname-022
-eqname-024
-eqname-025
-eqname-026
-eqname-027
-eqname-033
-eqname-910
 eqname-913
 = prod-EmptyOrderDecl
 = prod-ExtensionExpr
@@ -1814,8 +1805,6 @@ Lookup-211
 = prod-MapConstructor
 MapConstructor-025
 = prod-MapTest
-MapTest-007
-MapTest-016
 MapTest-020
 MapTest-059
 MapTest-063
@@ -1908,7 +1897,6 @@ K2-Steps-9
 = prod-StringConstructor
 = prod-SwitchExpr
 = prod-TreatExpr
-K-SeqExprTreat-16
 = prod-TryCatchExpr
 = prod-TypeswitchExpr
 = prod-UnaryLookup

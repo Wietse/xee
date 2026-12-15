@@ -14,7 +14,8 @@ pub struct PrefixedQName<'a> {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct URIQualifiedName<'a> {
-    pub uri: &'a str,
+    /// The URI, whitespace normalized.
+    pub uri: Cow<'a, str>,
     pub local_name: &'a str,
 }
 
@@ -33,7 +34,8 @@ pub struct PrefixWildcard<'a> {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct BracedURILiteralWildcard<'a> {
-    pub uri: &'a str,
+    /// The URI, whitespace normalized.
+    pub uri: Cow<'a, str>,
 }
 
 #[derive(Logos, Clone, Debug, PartialEq)]
@@ -73,7 +75,7 @@ pub enum Token<'a> {
     NCName(&'a str),
 
     #[regex(r#"Q\{[^\{\}]*\}"#, braced_uri_literal, priority = 4)]
-    BracedURILiteral(&'a str),
+    BracedURILiteral(Cow<'a, str>),
 
     #[token("!")]
     ExclamationMark,
@@ -327,9 +329,23 @@ fn string_literal<'a>(lex: &mut Lexer<'a, Token<'a>>) -> Cow<'a, str> {
     }
 }
 
-fn braced_uri_literal<'a>(lex: &mut Lexer<'a, Token<'a>>) -> &'a str {
+// XPath 3.1 section 2: "The namespace URI value in a URIQualifiedName is
+// whitespace normalized according to the rules for the xs:anyURI type."
+// That is the `collapse` of XML Schema Part 2 (section 4.3.6): tab, line
+// feed and carriage return are each a space, a run of spaces is one, and
+// those at either end go. This is the one place the content of a braced
+// literal is taken, so every name and wildcard made of it has the
+// normalized URI, and one that is whitespace only has the empty one.
+fn braced_uri_literal<'a>(lex: &mut Lexer<'a, Token<'a>>) -> Cow<'a, str> {
+    const WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
     let slice = lex.slice();
-    &slice[2..slice.len() - 1]
+    let uri = slice[2..slice.len() - 1].trim_matches(WHITESPACE);
+    if uri.contains(['\t', '\n', '\r']) || uri.contains("  ") {
+        let parts = uri.split(WHITESPACE).filter(|part| !part.is_empty());
+        Cow::Owned(parts.collect::<Vec<_>>().join(" "))
+    } else {
+        Cow::Borrowed(uri)
+    }
 }
 
 fn parse_nested_comment<'a>(lexer: &mut Lexer<'a, Token<'a>>) -> Option<()> {

@@ -126,12 +126,25 @@ impl<'a, 'b> FunctionInfo<'a, 'b> {
 
     /// Return the name of the function.
     ///
-    /// Note that only static functions have names.
+    /// Static functions and declared functions have names. An inline
+    /// function has none, also when it is written in a declared function.
     pub fn name(&self) -> Option<Name> {
         match self.function {
             function::Function::Static(data) => {
                 let static_function = self.program.static_function(data.id);
                 static_function.name().cloned()
+            }
+            function::Function::Inline(data) => {
+                // An inline function has no name, whatever program its
+                // item is from: nothing is indexed for one that is not of
+                // this program.
+                let function = self.program.functions.get(data.id.0)?;
+                let declared = function.declared.as_ref()?;
+                if !declared.is_body() {
+                    return None;
+                }
+                let library = self.program.static_context().declared_functions()?;
+                Some(library.function(declared.function())?.name().clone())
             }
             _ => None,
         }

@@ -5,16 +5,80 @@ use xot::xmlname::NameStrInfo;
 
 use crate::span::SourceSpan;
 
+/// The declared function [`Error::DeclaredFunctionConflict`] is about.
+///
+/// It is held in a box: an [`Error`] is as small as its largest variant
+/// allows, since every result of the interpreter carries one.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct DeclaredFunctionConflict {
+    /// The expanded name of the declared function.
+    pub name: xot::xmlname::OwnedName,
+    /// Its number of parameters.
+    pub arity: u8,
+    /// What [`Error::message`] gives: a sentence that names the function,
+    /// as `Q{uri}local#arity`.
+    pub message: String,
+}
+
 /// An error code with an optional source span.
 ///
 /// Also known as `SpannedError` internally.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct SpannedError {
     /// The error code
     pub error: Error,
-    /// The source span where the error occurred
+    /// The source span where the error occurred, in the text of the
+    /// expression that was compiled or run. It is `None` when `origin` is
+    /// set: the position is then in another text, and is given there.
     pub span: Option<SourceSpan>,
+    /// Set when the error was raised in the body of a declared function
+    /// ([`crate::declared::DeclaredFunctions`]) and not in the expression
+    /// itself: the function, the part of it, and the position in that
+    /// part's own text.
+    pub origin: Option<Box<ErrorOrigin>>,
+}
+
+/// Where in a declared function an error was raised.
+///
+/// A declared function's body is several texts of its own: each step and
+/// the output. A position in one of them says nothing about the text of the
+/// expression that called the function, so it is kept here, beside what
+/// identifies its text, and never in [`SpannedError::span`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct ErrorOrigin {
+    /// The expanded name of the declared function.
+    pub function: xot::xmlname::OwnedName,
+    /// The number of parameters it was declared with. It can be more
+    /// than a call passes: a function is refused for that too.
+    pub arity: usize,
+    /// The part of the function the error was raised in.
+    pub part: crate::declared::DeclaredPart,
+    /// The position in that part's text, a step's or the output's: a
+    /// range of that text, on character boundaries. `None` where the
+    /// position is not known, and for
+    /// [`crate::declared::DeclaredPart::Signature`], which is no one text.
+    pub span: Option<SourceSpan>,
+}
+
+impl std::fmt::Display for ErrorOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "in declared function Q{{{}}}{}#{}, {}",
+            self.function.namespace(),
+            self.function.local_name(),
+            self.arity,
+            self.part
+        )?;
+        if let Some(span) = self.span {
+            let span = span.range();
+            write!(f, ", {}..{}", span.start, span.end)?;
+        }
+        Ok(())
+    }
 }
 
 /// XPath/XSLT error code
@@ -27,10 +91,12 @@ pub struct SpannedError {
 #[derive(Debug, Clone, PartialEq, Display, EnumMessage)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum Error {
-    /// Stack overflow.
+    /// Call depth limit exceeded.
     ///
-    /// Internal stack overflow.
-    StackOverflow,
+    /// A function call would nest deeper than the interpreter's limit on
+    /// the calls in progress at once. A recursion that does not end is
+    /// refused here, and so is one that ends past the limit.
+    CallDepthExceeded,
 
     /// Unsupported XPath feature.
     ///
@@ -49,6 +115,14 @@ pub enum Error {
     /// extension, so it could never be reached. Raised by
     /// `StaticContextBuilder::build`.
     ExtensionFunctionConflict(String),
+
+    /// Declared function conflict.
+    ///
+    /// A declared function has the name and arity of a registered
+    /// extension function, so a call would name both. Raised by
+    /// `StaticContextBuilder::build`, for the first such function in the
+    /// order the functions were declared in.
+    DeclaredFunctionConflict(Box<DeclaredFunctionConflict>),
 
     /// Too many extension functions registered.
     ///
@@ -122,17 +196,37 @@ pub enum Error {
     ///
     /// It is a type error if, in an axis step, the context item is not a node.
     XPTY0020,
+    /// Two functions with the same name and arity.
+    ///
+    /// It is a static error if two functions of the statically known
+    /// function signatures have the same expanded QName and the same arity
+    /// (XQuery 3.1 section 2.1.1). XPath declares no functions: this is
+    /// raised for a function a host declares.
+    XQST0034,
     /// Multiple parameters with same name.
     ///
     /// It is a static error for an inline function expression to have more
     /// than one parameter with the same name.
     XQST0039,
+    /// Function declared in a reserved namespace.
+    ///
+    /// It is a static error if the function name in a function declaration
+    /// is in a reserved namespace (XQuery 3.1 section 5.18). XPath declares
+    /// no functions: this is raised for a function a host declares.
+    XQST0045,
     /// Invalid Braced URI Literal.
     ///
     /// An implementation MAY raise a static error if the value of a
     /// BracedURILiteral is of nonzero length and is neither an absolute URI
     /// nor a relative URI.
     XQST0046,
+    /// Function declared in no namespace.
+    ///
+    /// It is a static error if the name of a function in a function
+    /// declaration is not in a namespace (XQuery 3.1 section 5.18). XPath
+    /// declares no functions: this is raised for a function a host
+    /// declares.
+    XQST0060,
     /// Treat type does not match sequence type.
     ///
     /// It is a dynamic error if the dynamic type of the operand of a treat
@@ -770,6 +864,7 @@ impl Error {
         SpannedError {
             error: self,
             span: Some(span),
+            origin: None,
         }
     }
     pub fn with_ast_span(self, span: xee_xpath_ast::ast::Span) -> SpannedError {
@@ -801,6 +896,7 @@ impl Error {
             Error::Application(app_error) => app_error.description(),
             Error::Unsupported(reason) => reason,
             Error::ExtensionFunctionConflict(reason) => reason,
+            Error::DeclaredFunctionConflict(conflict) => &conflict.message,
             Error::ExtensionFunctionLimitExceeded(reason) => reason,
             _ => self.documentation_pieces().0,
         }
@@ -825,7 +921,9 @@ impl std::error::Error for Error {}
 
 impl std::fmt::Display for SpannedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(span) = self.span {
+        if let Some(origin) = &self.origin {
+            write!(f, "{} {} ({})", self.error, self.error.message(), origin)
+        } else if let Some(span) = self.span {
             let span = span.range();
             write!(
                 f,
@@ -865,10 +963,12 @@ impl From<xee_xpath_ast::ParserError> for SpannedError {
             ParserError::UnknownType { .. } => Error::XPST0051,
             // TODO: this this the right error code?
             ParserError::IllegalFunctionInPattern { .. } => Error::XPST0003,
+            ParserError::XmlnsNamespace { .. } => Error::XQST0070,
         };
         SpannedError {
             error,
             span: Some(span.into()),
+            origin: None,
         }
     }
 }
@@ -907,6 +1007,7 @@ impl From<Error> for SpannedError {
         SpannedError {
             error: e,
             span: None,
+            origin: None,
         }
     }
 }
@@ -937,5 +1038,153 @@ impl SpannedError {
     /// get the underlying [`Error`] value
     pub fn value(self) -> Error {
         self.error
+    }
+
+    /// This error, which has no origin, as one raised in `part` of the
+    /// declared function `function`, `text` being that part's text: the
+    /// one place an origin is made.
+    ///
+    /// The error's span moves into the origin if it is a position in
+    /// `text`: a range of it, on character boundaries. It is dropped
+    /// otherwise, and so are a part that has no text and the empty range
+    /// at the start, which the compiler writes where it has no position.
+    /// What a host is handed is a range it can slice the text with, or
+    /// nothing.
+    #[doc(hidden)]
+    pub fn in_declared(
+        self,
+        function: &xot::xmlname::OwnedName,
+        arity: usize,
+        part: crate::declared::DeclaredPart,
+        text: Option<&str>,
+    ) -> Self {
+        let span = self.span.zip(text).and_then(|(span, text)| {
+            let range = span.range();
+            let known = range != (0..0);
+            let in_text = range.start <= range.end
+                && text.is_char_boundary(range.start)
+                && text.is_char_boundary(range.end);
+            // Every span the parser and the compiler write for a part is
+            // a range of its text. One that is not is a defect in them: a
+            // debug build stops here, a release build hands on no
+            // position.
+            debug_assert!(
+                in_text,
+                "{range:?} is no range of the text of {part:?}, of {} bytes",
+                text.len()
+            );
+            (known && in_text).then_some(span)
+        });
+        SpannedError {
+            error: self.error,
+            span: None,
+            origin: Some(Box::new(ErrorOrigin {
+                function: function.clone(),
+                arity,
+                part,
+                span,
+            })),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::declared::DeclaredPart;
+
+    // Every result of the interpreter carries an `Error`, and a debug
+    // build keeps each on the native stack: a variant that makes the type
+    // larger costs stack at every level of a recursion through a built-in
+    // that calls function items. A variant with more to say holds it in a
+    // box. The largest variants hold a `String`, three words; the test
+    // was run on 64-bit targets only.
+    #[test]
+    fn an_error_is_four_words() {
+        assert_eq!(
+            std::mem::size_of::<Error>(),
+            4 * std::mem::size_of::<usize>()
+        );
+    }
+
+    // The position handed on with an origin is a range of the part's
+    // text, or nothing.
+    #[test]
+    fn an_origin_keeps_a_position_only_if_it_is_a_range_of_the_text() {
+        let name = xot::xmlname::OwnedName::new(
+            "f".to_string(),
+            "http://example.com/f".to_string(),
+            String::new(),
+        );
+        let text = "('é', 1)";
+        let kept = |range: std::ops::Range<usize>, part, text| {
+            let error = Error::XPST0008.with_span(range.into());
+            let located = error.in_declared(&name, 3, part, text);
+            assert_eq!(located.span, None);
+            let origin = located.origin.expect("an origin");
+            assert_eq!((origin.arity, origin.part), (3, part));
+            origin.span.map(|span| span.range())
+        };
+        let output = DeclaredPart::Output;
+        assert_eq!(kept(1..5, output, Some(text)), Some(1..5));
+        // the whole text, and the empty range at its end
+        assert_eq!(kept(0..text.len(), output, Some(text)), Some(0..text.len()));
+        assert_eq!(
+            kept(text.len()..text.len(), output, Some(text)),
+            Some(text.len()..text.len())
+        );
+        // the empty range at the start stands for no position
+        assert_eq!(kept(0..0, output, Some(text)), None);
+        // a part without a text
+        assert_eq!(kept(1..5, DeclaredPart::Signature, None), None);
+        // an error without a position
+        let located = SpannedError::from(Error::XPST0008).in_declared(&name, 0, output, Some(text));
+        assert_eq!(located.origin.unwrap().span, None);
+    }
+
+    // A span that is no range of the part's text is a defect of whatever
+    // wrote it. A debug build stops on it, which is what the tests run
+    // as; a release build hands on no position.
+    const TEXT: &str = "('é', 1)";
+
+    fn origin_span(start: usize, end: usize) -> Option<std::ops::Range<usize>> {
+        let name = xot::xmlname::OwnedName::new(
+            "f".to_string(),
+            "http://example.com/f".to_string(),
+            String::new(),
+        );
+        let range = std::ops::Range { start, end };
+        let error = Error::XPST0008.with_span(range.into());
+        let located = error.in_declared(&name, 1, DeclaredPart::Output, Some(TEXT));
+        located.origin.unwrap().span.map(|span| span.range())
+    }
+
+    // ends before it starts; ends past the text; starts past the text;
+    // ends, and starts, inside the two bytes of `é`
+    const NO_RANGES: [(usize, usize); 5] = [
+        (5, 4),
+        (1, TEXT.len() + 1),
+        (TEXT.len() + 1, TEXT.len() + 2),
+        (3, 5),
+        (1, 3),
+    ];
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_span_that_is_no_range_of_the_text_stops_a_debug_build() {
+        for (start, end) in NO_RANGES {
+            let stopped = std::panic::catch_unwind(|| origin_span(start, end));
+            assert!(stopped.is_err(), "{start}..{end} went through");
+        }
+        // one that is a range goes through
+        assert_eq!(origin_span(1, 5), Some(1..5));
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_span_that_is_no_range_of_the_text_is_dropped_in_a_release_build() {
+        for (start, end) in NO_RANGES {
+            assert_eq!(origin_span(start, end), None, "{start}..{end}");
+        }
     }
 }

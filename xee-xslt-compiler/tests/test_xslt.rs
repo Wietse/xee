@@ -466,7 +466,7 @@ fn test_copy_function() {
         output,
         error::SpannedResult::Err(error::SpannedError {
             error: error::Error::FOTY0014,
-            span: _
+            ..
         })
     ));
 }
@@ -656,7 +656,7 @@ fn test_function_item_in_complex_content() {
         output,
         error::SpannedResult::Err(error::SpannedError {
             error: error::Error::XTDE0450,
-            span: _
+            ..
         })
     ));
 }

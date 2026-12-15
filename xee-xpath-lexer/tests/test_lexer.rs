@@ -357,7 +357,10 @@ fn test_braced_uri_literal() {
     let mut lex = lexer("Q{http://example.com}");
     assert_eq!(
         lex.next(),
-        Some((Token::BracedURILiteral("http://example.com"), (0..21)))
+        Some((
+            Token::BracedURILiteral("http://example.com".into()),
+            (0..21)
+        ))
     );
 }
 
@@ -423,7 +426,10 @@ fn comment_after_prefix_after_colon() {
 #[test]
 fn comment_in_uri_qualified_name() {
     let mut lex = lexer("Q{foo}(:hey:)ncname");
-    assert_eq!(lex.next(), Some((Token::BracedURILiteral("foo"), (0..6))));
+    assert_eq!(
+        lex.next(),
+        Some((Token::BracedURILiteral("foo".into()), (0..6)))
+    );
     assert_eq!(lex.next(), Some((Token::NCName("ncname"), 13..19)));
 }
 
@@ -432,7 +438,7 @@ fn comment_in_braced_uri_literal() {
     let mut lex = lexer("Q{(:hey:)foo}");
     assert_eq!(
         lex.next(),
-        Some((Token::BracedURILiteral("(:hey:)foo"), (0..13)))
+        Some((Token::BracedURILiteral("(:hey:)foo".into()), (0..13)))
     );
 }
 

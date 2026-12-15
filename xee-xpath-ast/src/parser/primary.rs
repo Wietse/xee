@@ -111,7 +111,7 @@ where
     }
 }
 
-const RESERVED_FUNCTION_NAMES: [&str; 18] = [
+pub(crate) const RESERVED_FUNCTION_NAMES: [&str; 18] = [
     "array",
     "attribute",
     "comment",
@@ -137,10 +137,26 @@ const RESERVED_FUNCTION_NAMES: [&str; 18] = [
 // while you cannot use reserved names as function names, you *can* use them as
 // ncnames. With parser_keyword we help to turn them back into ncnames, and thus
 // here we can receive a name that's reserved.
+//
+// The names are reserved "in an unprefixed form" only (XPath 3.1 A.3): a
+// name written with a prefix, or as `Q{uri}local`, is a function name
+// whatever its local name. `name` is the name as written, before the
+// default function namespace is applied: without a prefix and in no
+// namespace.
+//
+// A name written as `Q{}local` reads the same here and is refused too.
+// That is no rule of XPath but a known departure from it: section 2 has
+// the namespace of such a name absent, and the parser reads it as a name
+// written without a prefix, here and where a default namespace is
+// applied. A name written with a prefix that is bound to no namespace
+// has a prefix, and is accepted: the two are treated differently.
 pub(crate) fn check_reserved(
     name: &ast::NameS,
     span: Span,
 ) -> std::result::Result<(), ParserError> {
+    if !name.value.prefix().is_empty() || !name.value.namespace().is_empty() {
+        return Ok(());
+    }
     let local_name = name.value.local_name();
     check_reserved_str(local_name, span)
 }

@@ -5,8 +5,9 @@ use xot::xmlname::NameStrInfo;
 
 use xee_schema_type::Xs;
 
+use xee_name::Namespaces;
+
 use crate::atomic;
-use crate::context;
 use crate::error;
 
 use super::cast_numeric::decimal_to_integer;
@@ -89,7 +90,7 @@ impl atomic::Atomic {
     pub(crate) fn cast_to_schema_type(
         self,
         xs: Xs,
-        static_context: &context::StaticContext,
+        namespaces: &Namespaces,
     ) -> error::Result<atomic::Atomic> {
         // if we try to cast to any atomic type, we're already the correct type
         if xs == Xs::AnyAtomicType {
@@ -125,7 +126,7 @@ impl atomic::Atomic {
             Xs::Base64Binary => self.cast_to_base64_binary(),
             Xs::HexBinary => self.cast_to_hex_binary(),
             Xs::AnyURI => self.cast_to_any_uri(),
-            Xs::QName => self.cast_to_qname(static_context),
+            Xs::QName => self.cast_to_qname(namespaces),
 
             // string subtypes
             Xs::NormalizedString => Ok(self.cast_to_normalized_string()),
@@ -159,22 +160,22 @@ impl atomic::Atomic {
     pub(crate) fn cast_to_schema_type_of(
         self,
         other: &atomic::Atomic,
-        context: &context::StaticContext,
+        namespaces: &Namespaces,
     ) -> error::Result<atomic::Atomic> {
-        self.cast_to_schema_type(other.schema_type(), context)
+        self.cast_to_schema_type(other.schema_type(), namespaces)
     }
 
     // if a derives from b, cast to b, otherwise vice versa
     pub(crate) fn cast_to_same_schema_type(
         self,
         other: atomic::Atomic,
-        context: &context::StaticContext,
+        namespaces: &Namespaces,
     ) -> error::Result<(atomic::Atomic, atomic::Atomic)> {
         if self.derives_from(&other) {
-            let a = self.cast_to_schema_type_of(&other, context)?;
+            let a = self.cast_to_schema_type_of(&other, namespaces)?;
             Ok((a, other))
         } else if other.derives_from(&self) {
-            let b = other.cast_to_schema_type_of(&self, context)?;
+            let b = other.cast_to_schema_type_of(&self, namespaces)?;
             Ok((self, b))
         } else {
             Err(error::Error::XPTY0004)

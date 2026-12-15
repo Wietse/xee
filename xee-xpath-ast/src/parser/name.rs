@@ -2,12 +2,51 @@ use chumsky::inspector::SimpleState;
 use chumsky::{input::ValueInput, prelude::*};
 
 use xee_xpath_lexer::Token;
+use xot::xmlname::NameStrInfo;
 
 use crate::ast::Span;
 use crate::span::WithSpan;
 use crate::{ast, error::ParserError};
 
 use super::types::{BoxedParser, State};
+
+// The namespace of `xmlns`.
+const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
+
+// A name with a namespace as the parser hands it on, written with a prefix
+// or as `Q{uri}local`: both spellings are made here and nowhere else.
+// XPath 3.1 section 2: "It is a static error [err:XQST0070] if the
+// namespace URI for an EQName is http://www.w3.org/2000/xmlns/."
+//
+// What is checked is the expanded name: the URI of a braced name as the
+// lexer normalized it, the URI of a prefix as the host bound it. A host's
+// binding can carry that URI in where this does not see it, in three
+// ways, none of them refused:
+//
+// - A default element or function namespace set to it. A name written
+//   without a prefix has no namespace here; the parser of the construct
+//   that knows which of the two defaults it takes gives it later, and
+//   does not come back here. `/*/a` then selects nothing, and `f()` is
+//   a function that is not known.
+// - A prefix bound to it with whitespace around it. A binding is kept as
+//   the host gave it, not normalized, so `p:x` is a name in the
+//   namespace of that string, whitespace included, which is not this
+//   one: `let $p:x := 17 return $p:x` is 17.
+// - The wildcard `p:*` under a prefix bound to it. A wildcard is no name
+//   and is not made here; it selects nothing.
+//
+// XPath 3.1 Appendix F has XQST0070 for the binding itself, of a prefix
+// other than `xmlns` to that URI. The place that would close all three
+// is where a host's bindings are taken to build the static context
+// (`StaticContextBuilder` in `xee-interpreter`, and `DeclaredNamespaces`
+// there for the texts of a declared function), by refusing or
+// normalizing the binding. That is not done.
+fn in_a_namespace(name: ast::Name, span: Span) -> Result<ast::NameS, ParserError> {
+    if name.namespace() == XMLNS_NAMESPACE {
+        return Err(ParserError::XmlnsNamespace { span });
+    }
+    Ok(name.with_span(span))
+}
 
 #[derive(Clone)]
 pub(crate) struct ParserNameOutput<'a, I>
@@ -48,11 +87,11 @@ where
                 prefixed_qname.local_name,
                 move |prefix| state.namespaces.by_prefix(prefix).map(|s| s.to_string()),
             )
-            .map(|name| name.with_span(extra.span()))
             .map_err(|_e| ParserError::UnknownPrefix {
                 prefix: prefixed_qname.prefix.to_string(),
                 span: extra.span(),
             })
+            .and_then(|name| in_a_namespace(name, extra.span()))
         })
         .boxed();
 
@@ -62,15 +101,16 @@ where
             .map_with(|local_name, extra| ast::Name::name(local_name).with_span(extra.span())))
         .boxed();
 
+    // The URI is as the lexer normalized it.
     let uri_qualified_name = uri_qualified_name_token
-        .map_with(|uri_qualified_name, extra| {
-            ast::Name::namespaced(
+        .try_map_with(|uri_qualified_name, extra| {
+            let name = ast::Name::namespaced(
                 uri_qualified_name.local_name.to_string(),
                 uri_qualified_name.uri.to_string(),
                 |_| Some(String::new()),
             )
-            .unwrap()
-            .with_span(extra.span())
+            .unwrap();
+            in_a_namespace(name, extra.span())
         })
         .boxed();
 

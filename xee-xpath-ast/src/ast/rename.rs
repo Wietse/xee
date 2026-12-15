@@ -5,16 +5,22 @@ use crate::{ast, span::WithSpan, VariableNames};
 
 use super::visitor::AstVisitor;
 
-struct UniqueNameGenerator {
+struct UniqueNameGenerator<'a> {
+    // The variable names of the static context. They keep their names, so
+    // they are taken from the start. They are looked up here rather than
+    // copied into `names`: copying them cost every parse time and memory
+    // in the number of variables in scope, whatever the expression used.
+    outer: &'a VariableNames,
     names: HashSet<Name>,
     // For each base name, how many `*` suffixes the next candidate starts
     // with.
     suffixes: HashMap<Name, usize>,
 }
 
-impl UniqueNameGenerator {
-    fn new() -> Self {
+impl<'a> UniqueNameGenerator<'a> {
+    fn new(outer: &'a VariableNames) -> Self {
         UniqueNameGenerator {
+            outer,
             names: HashSet::new(),
             suffixes: HashMap::new(),
         }
@@ -35,7 +41,7 @@ impl UniqueNameGenerator {
         for _ in 0..suffixes {
             candidate = candidate.with_suffix();
         }
-        while self.names.contains(&candidate) {
+        while self.names.contains(&candidate) || self.outer.contains(&candidate) {
             candidate = candidate.with_suffix();
             suffixes += 1;
         }
@@ -45,16 +51,16 @@ impl UniqueNameGenerator {
     }
 }
 
-struct Names {
+struct Names<'a> {
     names: Vec<(Name, Name)>,
-    generator: UniqueNameGenerator,
+    generator: UniqueNameGenerator<'a>,
 }
 
-impl Names {
-    fn new() -> Self {
+impl<'a> Names<'a> {
+    fn new(outer: &'a VariableNames) -> Self {
         Names {
             names: Vec::new(),
-            generator: UniqueNameGenerator::new(),
+            generator: UniqueNameGenerator::new(outer),
         }
     }
 
@@ -62,12 +68,20 @@ impl Names {
         // this always returns a name, even if the
         // name is unknown, in which case a unique bogus
         // name is generated
-        self.names
+        if let Some((_, new_name)) = self
+            .names
             .iter()
             .rev()
             .find(|(old_name, _)| old_name == name)
-            .map(|(_, new_name)| new_name.clone())
-            .unwrap_or_else(|| self.generator.generate(name))
+        {
+            return new_name.clone();
+        }
+        // a variable of the static context that nothing shadows here keeps
+        // its name
+        if self.generator.outer.contains(name) {
+            return name.clone();
+        }
+        self.generator.generate(name)
     }
 
     fn push_name(&mut self, name: &Name) -> Name {
@@ -81,14 +95,14 @@ impl Names {
     }
 }
 
-struct Renamer {
-    names: Names,
+struct Renamer<'a> {
+    names: Names<'a>,
 }
 
-impl Renamer {
-    fn new() -> Self {
+impl<'a> Renamer<'a> {
+    fn new(outer: &'a VariableNames) -> Self {
         Renamer {
-            names: Names::new(),
+            names: Names::new(outer),
         }
     }
 
@@ -101,7 +115,7 @@ impl Renamer {
     }
 }
 
-impl AstVisitor for Renamer {
+impl AstVisitor for Renamer<'_> {
     fn visit_let_expr(&mut self, expr: &mut ast::LetExpr) {
         self.visit_expr_single(&mut expr.var_expr);
         let old_span = expr.var_name.span;
@@ -143,12 +157,8 @@ impl AstVisitor for Renamer {
 }
 
 pub(crate) fn unique_names(expr: &mut ast::XPath, variable_names: &VariableNames) {
-    let mut renamer = Renamer::new();
-    // ensure we know of the outer variable names too;
-    // these are never going to be changed as there isn't
-    // any other shadowing yet at this point
-    for name in variable_names {
-        renamer.push_name(name);
-    }
+    // The outer variable names are known to the renamer, and are never
+    // changed: nothing shadows them yet at this point.
+    let mut renamer = Renamer::new(variable_names);
     renamer.visit_xpath(expr);
 }

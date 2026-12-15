@@ -266,6 +266,7 @@ impl Sequence {
         other: &Self,
         op: O,
         context: &context::DynamicContext,
+        namespaces: &xee_name::Namespaces,
         xot: &xot::Xot,
     ) -> error::Result<bool>
     where
@@ -277,23 +278,39 @@ impl Sequence {
             (Sequence::Empty(_a), Sequence::Many(_b)) => Ok(false),
             (Sequence::Empty(_a), Sequence::Range(_b)) => Ok(false),
             (Sequence::One(_a), Sequence::Empty(_b)) => Ok(false),
-            (Sequence::One(a), Sequence::One(b)) => a.general_comparison(b, op, context, xot),
-            (Sequence::One(a), Sequence::Many(b)) => a.general_comparison(b, op, context, xot),
+            (Sequence::One(a), Sequence::One(b)) => {
+                a.general_comparison(b, op, context, namespaces, xot)
+            }
+            (Sequence::One(a), Sequence::Many(b)) => {
+                a.general_comparison(b, op, context, namespaces, xot)
+            }
             (Sequence::One(a), Sequence::Range(b)) => {
                 if let Item::Atomic(atomic::Atomic::Integer(_, i)) = a.item() {
                     Ok(b.general_comparison_integer(i, O::value()))
                 } else {
-                    a.general_comparison(b, op, context, xot)
+                    a.general_comparison(b, op, context, namespaces, xot)
                 }
             }
             (Sequence::Many(_a), Sequence::Empty(_b)) => Ok(false),
-            (Sequence::Many(a), Sequence::One(b)) => a.general_comparison(b, op, context, xot),
-            (Sequence::Many(a), Sequence::Many(b)) => a.general_comparison(b, op, context, xot),
-            (Sequence::Many(a), Sequence::Range(b)) => a.general_comparison(b, op, context, xot),
+            (Sequence::Many(a), Sequence::One(b)) => {
+                a.general_comparison(b, op, context, namespaces, xot)
+            }
+            (Sequence::Many(a), Sequence::Many(b)) => {
+                a.general_comparison(b, op, context, namespaces, xot)
+            }
+            (Sequence::Many(a), Sequence::Range(b)) => {
+                a.general_comparison(b, op, context, namespaces, xot)
+            }
             (Sequence::Range(_a), Sequence::Empty(_b)) => Ok(false),
-            (Sequence::Range(a), Sequence::One(b)) => a.general_comparison(b, op, context, xot),
-            (Sequence::Range(a), Sequence::Many(b)) => a.general_comparison(b, op, context, xot),
-            (Sequence::Range(a), Sequence::Range(b)) => a.general_comparison(b, op, context, xot),
+            (Sequence::Range(a), Sequence::One(b)) => {
+                a.general_comparison(b, op, context, namespaces, xot)
+            }
+            (Sequence::Range(a), Sequence::Many(b)) => {
+                a.general_comparison(b, op, context, namespaces, xot)
+            }
+            (Sequence::Range(a), Sequence::Range(b)) => {
+                a.general_comparison(b, op, context, namespaces, xot)
+            }
         }
     }
 

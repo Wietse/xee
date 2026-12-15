@@ -344,6 +344,12 @@ impl StaticFunctions {
         self.by_name.get(&(name.clone(), arity)).copied()
     }
 
+    /// The name and arity of every function a call can name.
+    #[cfg(test)]
+    pub(crate) fn names(&self) -> impl Iterator<Item = (&Name, u8)> {
+        self.by_name.keys().map(|(name, arity)| (name, *arity))
+    }
+
     pub fn get_by_internal_name(
         &self,
         name: &Name,

@@ -196,7 +196,8 @@ where
         // `named_function_ref`, earlier in `primary_expr`, records one at
         // the same position first, and the first span is kept. Other
         // reserved names are still parsed as calls and refused by
-        // `check_reserved` below.
+        // `check_reserved` below, which refuses a name written without a
+        // prefix only.
         let function_call = just(Token::If)
             .not()
             .ignore_then(eqname.clone())

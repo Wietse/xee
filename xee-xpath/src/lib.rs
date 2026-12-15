@@ -65,6 +65,7 @@
 
 pub mod atomic;
 pub mod context;
+pub mod declared;
 mod documents;
 pub mod error;
 pub mod function;

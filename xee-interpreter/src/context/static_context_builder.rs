@@ -4,9 +4,10 @@ use ahash::HashMap;
 use iri_string::types::IriAbsoluteString;
 use xee_name::Namespaces;
 use xee_xpath_ast::XPathDialect;
-use xot::xmlname::OwnedName;
+use xot::xmlname::{NameStrInfo, OwnedName};
 
 use crate::context;
+use crate::declared::DeclaredFunctions;
 use crate::error;
 use crate::function;
 
@@ -18,6 +19,7 @@ pub struct StaticContextBuilder<'a> {
     default_function_namespace: &'a str,
     static_base_uri: Option<IriAbsoluteString>,
     extension_descriptions: Vec<function::StaticFunctionDescription>,
+    declared_functions: Option<DeclaredFunctions>,
     dialect: XPathDialect,
 }
 
@@ -127,6 +129,27 @@ impl<'a> StaticContextBuilder<'a> {
         self
     }
 
+    /// Give the static context a library of declared functions: functions
+    /// whose bodies are XPath expressions (see [`DeclaredFunctions`]).
+    ///
+    /// An expression compiled against the context may call them and refer
+    /// to them by name (`f#2`), and so may their own bodies. The library is
+    /// parsed once, when it is built, and shared by every builder it is
+    /// given to; the namespaces and the dialect set on this builder do not
+    /// reach into it.
+    ///
+    /// A declared function cannot take the name and arity of a function
+    /// registered via [`Self::add_function`], nor the reverse: either
+    /// makes [`Self::build`] return an error. A declared function never
+    /// has the name of a built-in: the library refuses a function in one
+    /// of their namespaces when it is built.
+    ///
+    /// Calling this again replaces the library.
+    pub fn declared_functions(&mut self, declared_functions: DeclaredFunctions) -> &mut Self {
+        self.declared_functions = Some(declared_functions);
+        self
+    }
+
     /// Build the static context.
     ///
     /// This will always include the default known namespaces for
@@ -136,7 +159,12 @@ impl<'a> StaticContextBuilder<'a> {
     /// Returns an error if an extension function registered via
     /// [`Self::add_function`] has a signature that fails to parse, or
     /// whose `(name, arity)` collides with a built-in function or with
-    /// another registered extension.
+    /// another registered extension, or if a function of the library given
+    /// via [`Self::declared_functions`] has the `(name, arity)` of a
+    /// registered extension
+    /// ([`DeclaredFunctionConflict`](error::Error::DeclaredFunctionConflict),
+    /// with the name and arity of the first such function in the order
+    /// they were declared in).
     pub fn build(&self) -> error::Result<context::StaticContext> {
         let mut namespaces = Namespaces::default_namespaces();
         for (prefix, uri) in &self.namespaces {
@@ -163,6 +191,37 @@ impl<'a> StaticContextBuilder<'a> {
                 static_context.builtin_functions(),
             )?;
             static_context.set_extension_functions(Arc::new(extensions));
+        }
+        if let Some(declared_functions) = &self.declared_functions {
+            // A call names one function: a name and arity that is both an
+            // extension and a declared function is refused, whichever way
+            // a lookup would have gone. No one function carries this: the
+            // library is the same under a builder without the extension.
+            // The declared functions are walked in their own order, so the
+            // one reported is the same every time.
+            if let Some(extensions) = static_context.extension_functions() {
+                for (_, function) in declared_functions.functions() {
+                    let Ok(arity) = u8::try_from(function.arity()) else {
+                        continue;
+                    };
+                    if extensions.get_by_name(function.name(), arity).is_some() {
+                        let name = function.name();
+                        return Err(error::Error::DeclaredFunctionConflict(Box::new(
+                            error::DeclaredFunctionConflict {
+                                message: format!(
+                                    "declared function Q{{{}}}{}#{arity} has the name and \
+                                     arity of a registered extension function",
+                                    name.namespace(),
+                                    name.local_name(),
+                                ),
+                                name: name.clone(),
+                                arity,
+                            },
+                        )));
+                    }
+                }
+            }
+            static_context.set_declared_functions(declared_functions.clone());
         }
         Ok(static_context)
     }

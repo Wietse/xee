@@ -1,5 +1,8 @@
 use xee_xpath_ast::ast;
 
+use xee_interpreter::declared::{
+    DeclaredCode, DeclaredFunctionId, DeclaredNamespaces, DeclaredPart,
+};
 use xee_interpreter::interpreter::instruction::{
     encode_instruction, instruction_size, Instruction,
 };
@@ -38,6 +41,11 @@ pub struct FunctionBuilder<'a> {
     cast_types: Vec<function::CastType>,
     sequence_types: Vec<ast::SequenceType>,
     closure_names: Vec<ir::Name>,
+    // Set when the code is written in a declared function: what the
+    // function built will carry, and the part being compiled now, which an
+    // inline function written in it belongs to as a whole.
+    declared: Option<DeclaredCode>,
+    declared_part: Option<(DeclaredPart, DeclaredNamespaces)>,
 }
 
 impl<'a> FunctionBuilder<'a> {
@@ -51,7 +59,36 @@ impl<'a> FunctionBuilder<'a> {
             cast_types: Vec::new(),
             sequence_types: Vec::new(),
             closure_names: Vec::new(),
+            declared: None,
+            declared_part: None,
         }
+    }
+
+    /// The code built is the declared function `function` itself.
+    pub(crate) fn begin_declared(&mut self, function: DeclaredFunctionId) {
+        self.declared = Some(DeclaredCode::body(function));
+    }
+
+    /// The code emitted from here to [`Self::end_declared_part`] is written
+    /// in `part`, under `namespaces`.
+    pub(crate) fn begin_declared_part(
+        &mut self,
+        part: DeclaredPart,
+        namespaces: DeclaredNamespaces,
+    ) {
+        self.declared_part = Some((part, namespaces));
+    }
+
+    pub(crate) fn end_declared_part(&mut self) {
+        let (part, namespaces) = self
+            .declared_part
+            .take()
+            .expect("a part of a declared function was begun");
+        let end = self.compiled.len();
+        self.declared
+            .as_mut()
+            .expect("the code of a declared function was begun")
+            .push(end, part, namespaces);
     }
 
     pub(crate) fn static_context(&self) -> &context::StaticContext {
@@ -184,19 +221,37 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn finish(
-        mut self,
+        self,
         name: String,
         function_definition: &ir::FunctionDefinition,
         span: span::SourceSpan,
     ) -> error::SpannedResult<function::InlineFunction> {
-        if let Some(return_type) = &function_definition.return_type {
+        self.finish_with_signature(name, function_definition.signature(), span)
+    }
+
+    pub(crate) fn finish_with_signature(
+        mut self,
+        name: String,
+        signature: function::Signature,
+        span: span::SourceSpan,
+    ) -> error::SpannedResult<function::InlineFunction> {
+        // A declared function's own code ends in a part left open: the
+        // code that converts and returns the result, to the end.
+        if let (Some(declared), Some((part, namespaces))) =
+            (&mut self.declared, self.declared_part.take())
+        {
+            if declared.is_body() {
+                declared.push(usize::MAX, part, namespaces);
+            }
+        }
+        if let Some(return_type) = signature.return_type() {
             let sequence_type_id = self.add_sequence_type(return_type.clone(), span)?;
             self.emit(Instruction::ReturnConvert(sequence_type_id), span);
         }
         self.emit(Instruction::Return, span);
         Ok(function::InlineFunction {
             name,
-            signature: function_definition.signature(),
+            signature,
             chunk: self.compiled,
             spans: self.spans,
             closure_names: self.closure_names,
@@ -204,11 +259,26 @@ impl<'a> FunctionBuilder<'a> {
             steps: self.steps,
             cast_types: self.cast_types,
             sequence_types: self.sequence_types,
+            declared: self.declared.map(Box::new),
         })
     }
 
+    /// A builder for a function written in the code this one builds. In a
+    /// declared function it is written in the part being compiled.
     pub(crate) fn builder(&mut self) -> FunctionBuilder<'_> {
-        FunctionBuilder::new(self.program)
+        let declared = match (&self.declared, &self.declared_part) {
+            (Some(declared), Some((part, namespaces))) => Some(DeclaredCode::nested(
+                declared.function(),
+                *part,
+                namespaces.clone(),
+            )),
+            _ => None,
+        };
+        FunctionBuilder {
+            declared,
+            declared_part: self.declared_part.clone(),
+            ..FunctionBuilder::new(self.program)
+        }
     }
 
     pub(crate) fn add_function(

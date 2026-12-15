@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use ibig::{ibig, IBig};
 
-use xee_name::Name;
+use xee_name::{Name, Namespaces};
 use xee_schema_type::Xs;
 use xee_xpath_ast::ast;
 use xot::xmlname::NameStrInfo;
@@ -17,7 +17,6 @@ use crate::context::DynamicContext;
 use crate::function;
 use crate::pattern::PredicateMatcher;
 use crate::sequence;
-use crate::span::SourceSpan;
 use crate::stack;
 use crate::xml;
 use crate::{error, pattern};
@@ -406,8 +405,8 @@ impl<'a> Interpreter<'a> {
                     let value = self.pop_atomic_option()?;
                     let cast_type = &(self.current_inline_function().cast_types[type_id as usize]);
                     if let Some(value) = value {
-                        let cast_value = value
-                            .cast_to_schema_type(cast_type.xs, self.runnable.static_context())?;
+                        let cast_value =
+                            value.cast_to_schema_type(cast_type.xs, self.current_namespaces())?;
                         self.state.push(cast_value);
                     } else if cast_type.empty_sequence_allowed {
                         self.state.push(sequence::Sequence::default());
@@ -421,7 +420,7 @@ impl<'a> Interpreter<'a> {
                     let cast_type = &(self.current_inline_function().cast_types[type_id as usize]);
                     if let Some(value) = value {
                         let cast_value =
-                            value.cast_to_schema_type(cast_type.xs, self.runnable.static_context());
+                            value.cast_to_schema_type(cast_type.xs, self.current_namespaces());
                         // An implementation limit the cast reached (XPDY0130)
                         // does not say whether the value can be cast: it is
                         // raised, not answered false. The casts that test a
@@ -1016,8 +1015,13 @@ impl<'a> Interpreter<'a> {
     {
         let b = self.state.pop()?;
         let a = self.state.pop()?;
-        let value =
-            a.general_comparison(&b, op, self.runnable.dynamic_context(), self.state.xot())?;
+        let value = a.general_comparison(
+            &b,
+            op,
+            self.runnable.dynamic_context(),
+            self.current_namespaces(),
+            self.state.xot(),
+        )?;
         self.state.push(value);
         Ok(())
     }
@@ -1284,22 +1288,78 @@ impl<'a> Interpreter<'a> {
     // nesting in the function. When this happens the interpreter stops with
     // the error code. We here wrap it in a SpannedError using the current
     // span.
+    //
+    // An error raised in code written in a declared function has its span
+    // in that function's own texts, so it names the function and the part
+    // and carries the span there, never as a position in the program's
+    // expression.
     pub(crate) fn err(&self, value_error: error::Error) -> error::SpannedError {
-        error::SpannedError {
-            error: value_error,
-            span: Some(self.current_span()),
+        let (function, offset) = self.current_instruction();
+        let error = value_error.with_span(function.spans[offset]);
+        let Some(declared) = &function.declared else {
+            return error;
+        };
+        // Code of a declared function runs under the static context it
+        // was compiled with, which has the function, and every stretch of
+        // it was written in a part. Nothing the compiler writes is
+        // otherwise: a debug build stops here if something is, and a
+        // release build reports the error without saying where it is from.
+        let declared_function = self
+            .runnable
+            .static_context()
+            .declared_functions()
+            .and_then(|library| library.function(declared.function()));
+        match (declared_function, declared.part(offset)) {
+            (Some(declared_function), Some(part)) => declared_function.error_in(error, part),
+            (declared_function, part) => {
+                debug_assert!(
+                    false,
+                    "code of a declared function without its function ({}) or its part ({})",
+                    declared_function.is_some(),
+                    part.is_some()
+                );
+                error.value().into()
+            }
         }
     }
 
     // During the compilation process, spans became associated with each
     // compiled bytecode instruction. Here we take the current function and the
-    // instruction in it to determine the span of the code that failed.
-    fn current_span(&self) -> SourceSpan {
+    // instruction in it: the one that is running, or that called the
+    // library function that is.
+    fn current_instruction(&self) -> (&function::InlineFunction, usize) {
         let frame = self.state.frame();
         let function = self.runnable.program().inline_function(frame.function());
         // we substract 1 to end up in the current instruction - this
         // because the ip is already on the next instruction
-        function.spans[frame.ip - 1]
+        (function, frame.ip - 1)
+    }
+
+    /// The statically known namespaces of the expression the running
+    /// instruction was written in: the program's, or for code written in
+    /// a declared function those of the step or the output it is in. A
+    /// prefix resolved at run time is resolved in these (a cast to
+    /// `xs:QName`, `castable as`, the `xs:QName` constructor, a general
+    /// comparison of an untyped value with a QName).
+    ///
+    /// They are read off the frame that is running, so nothing is set on a
+    /// call or put back on a return, by an error or otherwise.
+    pub(crate) fn current_namespaces(&self) -> &'a Namespaces {
+        let frame = self.state.frame();
+        let program = self.runnable.program();
+        let function = program.inline_function(frame.function());
+        let Some(declared) = &function.declared else {
+            return program.static_context().namespaces();
+        };
+        let namespaces = declared.namespaces(frame.ip - 1);
+        // Every stretch of a declared function's code was written in a
+        // part. The program's namespaces would be the wrong ones for it,
+        // silently: a debug build stops here.
+        debug_assert!(
+            namespaces.is_some(),
+            "code of a declared function that was written in no part"
+        );
+        namespaces.unwrap_or_else(|| program.static_context().namespaces())
     }
 
     fn read_instruction(&mut self) -> EncodedInstruction {

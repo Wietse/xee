@@ -178,6 +178,10 @@ pub fn parse_item_type<'a>(
     )
 }
 
+/// A name as it is written in the text of an expression: an EQName, so
+/// `prefix:local`, `local` or `Q{uri}local`, with whitespace and comments
+/// around it. A string that becomes a QName while an expression runs is
+/// a lexical `xs:QName` and is not read with this.
 pub fn parse_name<'a>(src: &'a str, namespaces: &'a Namespaces) -> Result<ast::NameS, ParserError> {
     parse(
         parser().name,
@@ -869,8 +873,8 @@ mod tests {
     // `Reserved` (both are XPST0003): where the `if` expression went wrong,
     // or at the `(` where no `if` expression is tried, as in a path step.
     // An error inside the arguments is no longer reached: `if(?, foo:bar)`
-    // was an unknown prefix, XPST0081. A prefixed name is not the keyword
-    // and still parses as a call that `check_reserved` refuses.
+    // was an unknown prefix, XPST0081. A prefixed name is not the keyword,
+    // and is a function name like any other.
     #[test]
     fn test_if_as_a_function_name() {
         fn span(src: &str) -> Option<(usize, usize)> {
@@ -886,10 +890,56 @@ mod tests {
         // `function_call` in `parser_core`).
         assert_eq!(span("/if(1)"), Some((3, 4)));
         assert_eq!(span("/if]"), Some((3, 4)));
-        assert!(matches!(
-            parse_xpath_simple("fn:if()"),
-            Err(ParserError::Reserved { .. })
-        ));
+        assert!(parse_xpath_simple("fn:if()").is_ok());
+    }
+
+    // The names of A.3 are reserved as function names "in an unprefixed
+    // form": with a prefix, or as a `Q{uri}local` name, each names a
+    // function in a call and in a named function reference.
+    #[test]
+    fn test_reserved_function_names_are_reserved_without_a_prefix_only() {
+        for name in super::primary::RESERVED_FUNCTION_NAMES {
+            for src in [
+                format!("fn:{name}(1)"),
+                format!("fn:{name}#1"),
+                format!("Q{{http://example.com}}{name}(1)"),
+                format!("Q{{http://example.com}}{name}#1"),
+                format!("1 => fn:{name}()"),
+            ] {
+                assert!(parse_xpath_simple(&src).is_ok(), "`{src}` does not parse");
+            }
+            // a named function reference is refused as reserved; a call
+            // may also fail as the construct the keyword begins
+            assert!(
+                matches!(
+                    parse_xpath_simple(&format!("{name}#1")),
+                    Err(ParserError::Reserved { .. })
+                ),
+                "`{name}#1` is not refused as reserved"
+            );
+            assert!(
+                parse_xpath_simple(&format!("{name}(1)")).is_err(),
+                "`{name}(1)` parses"
+            );
+        }
+    }
+
+    // The span of a syntax error where the text ends, or between two
+    // tokens, is not one that ends before it starts, whatever whitespace
+    // lies there.
+    #[test]
+    fn test_a_syntax_error_at_the_end_has_a_span_in_the_text() {
+        fn span(src: &str) -> (usize, usize) {
+            match parse_xpath_simple(src) {
+                Err(e @ ParserError::ExpectedFound { .. }) => (e.span().start, e.span().end),
+                other => panic!("`{src}`: {other:?}"),
+            }
+        }
+        assert_eq!(span("1 +"), (3, 3));
+        assert_eq!(span("1 + + "), (6, 6));
+        assert_eq!(span("1 +  \n "), (7, 7));
+        assert_eq!(span("  "), (2, 2));
+        assert_eq!(span(""), (0, 0));
     }
 
     // An `if` whose condition fails to parse was tried again as a call to a

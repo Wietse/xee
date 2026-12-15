@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use itertools::{Itertools, MultiPeek};
 #[cfg(test)]
 use logos::Logos;
@@ -74,22 +76,39 @@ impl<'a> ExplicitWhitespace<'a> {
 
     fn braced_uri_literal_prefix<'b>(
         &mut self,
-        uri: &'a str,
+        uri: &Cow<'a, str>,
         span: &'b Span,
     ) -> Option<(Token<'a>, Span)> {
         let (next_token, next_span) = self.base.peek()?;
-        match next_token {
-            Ok(Token::NCName(local_name)) => {
+        // The local name is an NCName, and so may be a keyword, as the
+        // local name of a prefixed name may (XPath 3.1 A.2.2: keywords are
+        // not reserved). Not after `Q{}`: the parser reads a name in no
+        // namespace as one written without a prefix, which then takes a
+        // default namespace (a known departure from section 2, where its
+        // namespace is absent). `Q{}` and a keyword stay two tokens, a
+        // syntax error, so that no such name is read where none was. The
+        // URI is the normalized one, so a literal of whitespace only is
+        // `Q{}` here. A keyword is every token that counts as an ncname
+        // but `NCName`, `INF` and `NaN` among them, which are tokens in
+        // every dialect.
+        if let Ok(next_token) = next_token {
+            let joins = !uri.is_empty() || matches!(next_token, Token::NCName(_));
+            if let Some(local_name) = next_token.ncname().filter(|_| joins) {
                 let span = span.start..next_span.end;
-                Some((
-                    Token::URIQualifiedName(URIQualifiedName { uri, local_name }),
+                return Some((
+                    Token::URIQualifiedName(URIQualifiedName {
+                        uri: uri.clone(),
+                        local_name,
+                    }),
                     span,
-                ))
+                ));
             }
+        }
+        match next_token {
             Ok(Token::Asterisk) => {
                 let span = span.start..next_span.end;
                 Some((
-                    Token::BracedURILiteralWildcard(BracedURILiteralWildcard { uri }),
+                    Token::BracedURILiteralWildcard(BracedURILiteralWildcard { uri: uri.clone() }),
                     span,
                 ))
             }
@@ -151,7 +170,7 @@ impl<'a> Iterator for ExplicitWhitespace<'a> {
                 }
                 // if we have a braced URI literal it may be either a URI qualified name
                 // or a braced uri literal wildcard
-                Token::BracedURILiteral(uri) => {
+                Token::BracedURILiteral(ref uri) => {
                     if let Some((token, span)) = self.braced_uri_literal_prefix(uri, &span) {
                         // consume next token
                         self.base.next();
@@ -172,6 +191,7 @@ mod tests {
     use ibig::ibig;
 
     use super::*;
+    use crate::reserved::KEYWORDS;
 
     #[test]
     fn test_no_ncname_no_prefixed_qname() {
@@ -273,13 +293,167 @@ mod tests {
             iter.next(),
             Some((
                 Token::URIQualifiedName(URIQualifiedName {
-                    uri: "http://example.com",
+                    uri: "http://example.com".into(),
                     local_name: "bar"
                 }),
                 0..24
             ))
         );
         assert_eq!(iter.next(), None);
+    }
+
+    // Every keyword, from the list that makes `Token::ncname`: on its own
+    // each is a token of its own that counts as an ncname.
+    fn keywords() -> impl Iterator<Item = (&'static str, Token<'static>)> {
+        for name in [
+            "if",
+            "div",
+            "mod",
+            "union",
+            "self",
+            "ancestor-or-self",
+            "INF",
+            "NaN",
+        ] {
+            assert!(KEYWORDS.contains(&name), "{name} is in the list");
+        }
+        KEYWORDS.iter().map(|keyword| {
+            let mut iter = ExplicitWhitespace::from_str(keyword);
+            let (token, span) = iter.next().unwrap();
+            assert_eq!(span, 0..keyword.len(), "for {keyword}");
+            assert_eq!(iter.next(), None, "for {keyword}");
+            assert!(!matches!(token, Token::NCName(_)), "for {keyword}");
+            assert_eq!(token.ncname(), Some(*keyword));
+            (*keyword, token)
+        })
+    }
+
+    #[test]
+    fn test_uri_qualified_name_with_a_keyword_as_local_name() {
+        for (keyword, _) in keywords() {
+            for (uri, braced) in [
+                ("http://example.com", "Q{http://example.com}"),
+                ("u", "Q{ u }"),
+            ] {
+                let source = format!("{braced}{keyword}(");
+                let mut iter = ExplicitWhitespace::from_str(&source);
+                assert_eq!(
+                    iter.next(),
+                    Some((
+                        Token::URIQualifiedName(URIQualifiedName {
+                            uri: uri.into(),
+                            local_name: keyword
+                        }),
+                        0..braced.len() + keyword.len()
+                    )),
+                    "for {source}"
+                );
+                assert_eq!(iter.next().map(|(token, _)| token), Some(Token::LeftParen));
+            }
+        }
+    }
+
+    // `Q{}` and a keyword are two tokens, as upstream had them: the name
+    // would be read as one written without a prefix. A literal of
+    // whitespace only is `Q{}`.
+    #[test]
+    fn test_empty_braced_uri_literal_takes_no_keyword_as_local_name() {
+        for (keyword, token) in keywords() {
+            for braced in ["Q{}", "Q{ }", "Q{\t\r\n }"] {
+                let source = format!("{braced}{keyword}(");
+                let mut iter = ExplicitWhitespace::from_str(&source);
+                assert_eq!(
+                    iter.next(),
+                    Some((Token::BracedURILiteral("".into()), 0..braced.len())),
+                    "for {source:?}"
+                );
+                assert_eq!(
+                    iter.next(),
+                    Some((token.clone(), braced.len()..braced.len() + keyword.len())),
+                    "for {source:?}"
+                );
+            }
+        }
+        // a local name that is no keyword joins, as it did
+        for (braced, end) in [("Q{}", 8), ("Q{ }", 9)] {
+            let source = format!("{braced}local");
+            let mut iter = ExplicitWhitespace::from_str(&source);
+            assert_eq!(
+                iter.next(),
+                Some((
+                    Token::URIQualifiedName(URIQualifiedName {
+                        uri: "".into(),
+                        local_name: "local"
+                    }),
+                    0..end
+                ))
+            );
+        }
+    }
+
+    // The URI of a braced literal is whitespace normalized (XPath 3.1
+    // section 2, by the rules of xs:anyURI): the whitespace of XML at
+    // either end goes, and a run of it within is one space.
+    #[test]
+    fn test_braced_uri_literal_is_whitespace_normalized() {
+        for (braced, uri) in [
+            ("Q{u}", "u"),
+            ("Q{ u }", "u"),
+            ("Q{\tu\n}", "u"),
+            ("Q{\r\n u\r\n}", "u"),
+            ("Q{a b}", "a b"),
+            ("Q{a  b}", "a b"),
+            ("Q{ a \t\n b  c }", "a b c"),
+            ("Q{a\tb}", "a b"),
+            ("Q{a\nb}", "a b"),
+            ("Q{a\rb}", "a b"),
+            ("Q{}", ""),
+            ("Q{ }", ""),
+            ("Q{ \t\r\n}", ""),
+            // not whitespace of XML: kept as they are
+            ("Q{\u{a0}u\u{a0}}", "\u{a0}u\u{a0}"),
+            ("Q{a\u{2003}\u{2003}b}", "a\u{2003}\u{2003}b"),
+            ("Q{a \u{2003} b\tc}", "a \u{2003} b c"),
+            ("Q{\u{b}u\u{c}}", "\u{b}u\u{c}"),
+        ] {
+            let mut iter = ExplicitWhitespace::from_str(braced);
+            assert_eq!(
+                iter.next(),
+                Some((Token::BracedURILiteral(uri.into()), 0..braced.len())),
+                "for {braced:?}"
+            );
+            let source = format!("{braced}name");
+            let mut iter = ExplicitWhitespace::from_str(&source);
+            assert_eq!(
+                iter.next(),
+                Some((
+                    Token::URIQualifiedName(URIQualifiedName {
+                        uri: uri.into(),
+                        local_name: "name"
+                    }),
+                    0..source.len()
+                )),
+                "for {source:?}"
+            );
+            let source = format!("{braced}*");
+            let mut iter = ExplicitWhitespace::from_str(&source);
+            assert_eq!(
+                iter.next(),
+                Some((
+                    Token::BracedURILiteralWildcard(BracedURILiteralWildcard { uri: uri.into() }),
+                    0..source.len()
+                )),
+                "for {source:?}"
+            );
+        }
+        // text that is already normalized is not copied
+        for (source, borrowed) in [("Q{ a b }", true), ("Q{a  b}", false), ("Q{a\tb}", false)] {
+            let mut iter = ExplicitWhitespace::from_str(source);
+            let Some((Token::BracedURILiteral(uri), _)) = iter.next() else {
+                panic!("a braced literal");
+            };
+            assert_eq!(matches!(uri, Cow::Borrowed(_)), borrowed, "for {source:?}");
+        }
     }
 
     #[test]
@@ -289,7 +463,7 @@ mod tests {
             iter.next(),
             Some((
                 Token::BracedURILiteralWildcard(BracedURILiteralWildcard {
-                    uri: "http://example.com"
+                    uri: "http://example.com".into()
                 }),
                 0..22
             ))
@@ -301,7 +475,10 @@ mod tests {
     fn test_comment_in_uri_qualified_name() {
         // there is a comment in here, which is in error
         let mut iter = ExplicitWhitespace::from_str("Q{foo}(:hey:)ncname");
-        assert_eq!(iter.next(), Some((Token::BracedURILiteral("foo"), 0..6)));
+        assert_eq!(
+            iter.next(),
+            Some((Token::BracedURILiteral("foo".into()), 0..6))
+        );
         assert_eq!(iter.next(), Some((Token::CommentStart, 6..13)));
         assert_eq!(iter.next(), Some((Token::NCName("ncname"), 13..19)));
     }

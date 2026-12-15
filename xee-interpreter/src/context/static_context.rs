@@ -10,6 +10,7 @@ use xee_name::{Namespaces, VariableNames};
 use xee_xpath_ast::ast;
 use xee_xpath_ast::{XPathDialect, XPathParserContext};
 
+use crate::declared::DeclaredFunctions;
 use crate::error;
 use crate::function;
 use crate::string::{Collation, Collations};
@@ -29,6 +30,7 @@ pub struct StaticContext {
     parser_context: XPathParserContext,
     functions: &'static function::StaticFunctions,
     extension_functions: Option<Arc<function::ExtensionFunctions>>,
+    declared_functions: Option<DeclaredFunctions>,
     // TODO: try to make collations static
     collations: RefCell<Collations>,
     static_base_uri: Option<IriAbsoluteString>,
@@ -46,6 +48,7 @@ impl From<XPathParserContext> for StaticContext {
             parser_context,
             functions: &STATIC_FUNCTIONS,
             extension_functions: None,
+            declared_functions: None,
             collations: RefCell::new(Collations::new()),
             static_base_uri: None,
         }
@@ -62,6 +65,7 @@ impl StaticContext {
             parser_context: XPathParserContext::new(namespaces, variable_names),
             functions: &STATIC_FUNCTIONS,
             extension_functions: None,
+            declared_functions: None,
             collations: RefCell::new(Collations::new()),
             static_base_uri,
         }
@@ -72,6 +76,20 @@ impl StaticContext {
         extension_functions: Arc<function::ExtensionFunctions>,
     ) {
         self.extension_functions = Some(extension_functions);
+    }
+
+    pub(crate) fn set_declared_functions(&mut self, declared_functions: DeclaredFunctions) {
+        self.declared_functions = Some(declared_functions);
+    }
+
+    /// The library of declared functions, if the context was built with
+    /// one.
+    pub fn declared_functions(&self) -> Option<&DeclaredFunctions> {
+        self.declared_functions.as_ref()
+    }
+
+    pub(crate) fn extension_functions(&self) -> Option<&function::ExtensionFunctions> {
+        self.extension_functions.as_deref()
     }
 
     pub(crate) fn set_dialect(&mut self, dialect: XPathDialect) {

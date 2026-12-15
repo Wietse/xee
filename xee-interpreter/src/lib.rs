@@ -14,6 +14,7 @@ extern crate self as xee_interpreter;
 pub mod atomic;
 pub mod context;
 pub mod declaration;
+pub mod declared;
 pub mod error;
 pub mod function;
 pub mod interpreter;

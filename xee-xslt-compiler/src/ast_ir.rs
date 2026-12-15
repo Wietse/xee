@@ -685,6 +685,7 @@ impl<'a> IrConverter<'a> {
             let concat_atom = self.concat_atom(atoms.len()).ok_or(error::SpannedError {
                 error: error::Error::XPDY0130,
                 span: None,
+                origin: None,
             })?;
             let expr = ir::Expr::FunctionCall(ir::FunctionCall {
                 atom: Spanned::new(concat_atom, (0..0).into()),
@@ -834,6 +835,7 @@ impl<'a> IrConverter<'a> {
             .ok_or(error::SpannedError {
                 error: error::Error::XTSE3120,
                 span: None,
+                origin: None,
             })?;
 
         let bindings = self.select_or_sequence_constructor(break_)?;

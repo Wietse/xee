@@ -1,9 +1,9 @@
 use xee_xpath_macros::xpath_fn;
 
 use crate::atomic;
-use crate::context::DynamicContext;
 use crate::error;
 use crate::function::StaticFunctionDescription;
+use crate::interpreter::Interpreter;
 use crate::wrap_xpath_fn;
 
 #[xpath_fn("xs:untypedAtomic($arg as xs:anyAtomicType?) as xs:untypedAtomic?")]
@@ -123,10 +123,11 @@ fn xs_any_uri(arg: Option<atomic::Atomic>) -> error::Result<Option<atomic::Atomi
 
 #[xpath_fn("xs:QName($arg as xs:anyAtomicType?) as xs:QName?")]
 fn xs_qname(
-    context: &DynamicContext,
+    interpreter: &Interpreter,
     arg: Option<atomic::Atomic>,
 ) -> error::Result<Option<atomic::Atomic>> {
-    arg.map(|arg| arg.cast_to_qname(context.static_context()))
+    // the namespaces of the expression that makes the call
+    arg.map(|arg| arg.cast_to_qname(interpreter.current_namespaces()))
         .transpose()
 }
 

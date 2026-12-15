@@ -73,6 +73,7 @@ impl<'a> Runnable<'a> {
             stack::Value::Absent => Err(SpannedError {
                 error: error::Error::XPDY0002,
                 span: Some(self.program.span().into()),
+                origin: None,
             }),
             _ => Ok(value),
         }
@@ -89,6 +90,7 @@ impl<'a> Runnable<'a> {
         sequence.one().map_err(|error| SpannedError {
             error,
             span: Some(self.program.span().into()),
+            origin: None,
         })
     }
 
@@ -99,6 +101,7 @@ impl<'a> Runnable<'a> {
         sequence::option(items).map_err(|error| SpannedError {
             error,
             span: Some(self.program.span().into()),
+            origin: None,
         })
     }
 

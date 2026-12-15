@@ -43,6 +43,19 @@ fn function_lookup(
         let function = interpreter.create_static_closure_from_context(static_function_id, arg)?;
         let item: sequence::Item = function.into();
         Ok(Some(item))
+    } else if context
+        .static_context()
+        .declared_functions()
+        .is_some_and(|declared| declared.id_by_name(&name, arity).is_some())
+    {
+        // A deliberate departure pending the owner's decision: a
+        // declared function is in the static context, so F&O 3.1 section
+        // 16.1.1 requires the lookup to return it. A program holds only
+        // the declared functions its expression names, and a looked-up
+        // name is not known until the program runs, so the lookup is
+        // refused as an implementation limit; the empty sequence would say
+        // that there is no such function.
+        Err(error::Error::XPDY0130)
     } else {
         Ok(None)
     }

@@ -7,6 +7,7 @@ use ibig::IBig;
 use ordered_float::OrderedFloat;
 use rust_decimal::Decimal;
 
+use xee_interpreter::declared::{DeclaredFunctionId, DeclaredNamespaces};
 pub use xee_interpreter::function::Name;
 use xee_interpreter::function::{CastType, Signature, StaticFunctionId};
 use xee_interpreter::sequence::SerializationParameters;
@@ -77,6 +78,9 @@ pub enum Const {
     Double(OrderedFloat<f64>),
     Decimal(Decimal),
     StaticFunctionReference(StaticFunctionId, Option<ContextNames>),
+    // A declared function, by its place among the declared functions of
+    // the program being compiled (`compile_xpath_with_declared`).
+    DeclaredFunctionReference(usize),
     // XXX replace this with a sequence constant? useful once we have constant folding
     EmptySequence,
 }
@@ -132,6 +136,27 @@ impl FunctionDefinition {
             self.return_type.clone(),
         )
     }
+}
+
+/// A declared function, lowered: its steps and its output are expressions
+/// of their own, each lowered with names of its own, and each written under
+/// namespaces of its own. The steps are bound in order, each visible to
+/// those after it and to the output.
+#[derive(Debug, Clone)]
+pub struct DeclaredFunction {
+    pub id: DeclaredFunctionId,
+    pub params: Vec<Param>,
+    pub return_type: Option<SequenceType>,
+    pub steps: Vec<DeclaredStep>,
+    pub output: ExprS,
+    pub output_namespaces: DeclaredNamespaces,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeclaredStep {
+    pub name: Name,
+    pub expr: ExprS,
+    pub namespaces: DeclaredNamespaces,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

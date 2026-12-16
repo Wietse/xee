@@ -1191,8 +1191,6 @@ fn-prefix-from-qname-8
 = fn-root
 = fn-round
 = fn-round-half-to-even
-cbcl-round-half-to-even-001
-cbcl-round-half-to-even-012
 = fn-seconds-from-dateTime
 = fn-seconds-from-duration
 = fn-seconds-from-time

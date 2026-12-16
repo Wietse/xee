@@ -10,8 +10,9 @@ use xee_name::{Name, FN_NAMESPACE};
 use xee_xpath_macros::xpath_fn;
 
 use crate::atomic::round_atomic;
-use crate::atomic::round_half_to_even_atomic;
+use crate::atomic::rounding_precision;
 use crate::atomic::Atomic;
+use crate::atomic::Tie;
 use crate::context;
 use crate::error;
 use crate::function;
@@ -68,7 +69,7 @@ fn floor(arg: Option<Atomic>) -> error::Result<Option<Atomic>> {
 #[xpath_fn("fn:round($arg as xs:numeric?) as xs:numeric?")]
 fn round1(arg: Option<Atomic>) -> error::Result<Option<Atomic>> {
     if let Some(arg) = arg {
-        round_atomic(arg, 0).map(Some)
+        round_atomic(arg, 0, Tie::TowardPositiveInfinity).map(Some)
     } else {
         Ok(None)
     }
@@ -77,8 +78,12 @@ fn round1(arg: Option<Atomic>) -> error::Result<Option<Atomic>> {
 #[xpath_fn("fn:round($arg as xs:numeric?, $precision as xs:integer) as xs:numeric?")]
 fn round2(arg: Option<Atomic>, precision: IBig) -> error::Result<Option<Atomic>> {
     if let Some(arg) = arg {
-        let precision: i32 = precision.try_into().map_err(|_| error::Error::FOAR0002)?;
-        round_atomic(arg, precision).map(Some)
+        round_atomic(
+            arg,
+            rounding_precision(&precision),
+            Tie::TowardPositiveInfinity,
+        )
+        .map(Some)
     } else {
         Ok(None)
     }
@@ -87,7 +92,7 @@ fn round2(arg: Option<Atomic>, precision: IBig) -> error::Result<Option<Atomic>>
 #[xpath_fn("fn:round-half-to-even($arg as xs:numeric?) as xs:numeric?")]
 fn round_half_to_even1(arg: Option<Atomic>) -> error::Result<Option<Atomic>> {
     if let Some(arg) = arg {
-        round_half_to_even_atomic(arg, 0).map(Some)
+        round_atomic(arg, 0, Tie::ToEven).map(Some)
     } else {
         Ok(None)
     }
@@ -96,8 +101,7 @@ fn round_half_to_even1(arg: Option<Atomic>) -> error::Result<Option<Atomic>> {
 #[xpath_fn("fn:round-half-to-even($arg as xs:numeric?, $precision as xs:integer) as xs:numeric?")]
 fn round_half_to_even2(arg: Option<Atomic>, precision: IBig) -> error::Result<Option<Atomic>> {
     if let Some(arg) = arg {
-        let precision: i32 = precision.try_into().map_err(|_| error::Error::FOAR0002)?;
-        round_half_to_even_atomic(arg, precision).map(Some)
+        round_atomic(arg, rounding_precision(&precision), Tie::ToEven).map(Some)
     } else {
         Ok(None)
     }

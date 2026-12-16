@@ -49,7 +49,7 @@ pub(crate) use op_mod::op_mod;
 pub(crate) use op_multiply::op_multiply;
 pub(crate) use op_ne::OpNe;
 pub(crate) use op_subtract::op_subtract;
-pub(crate) use round::{round_atomic, round_half_to_even_atomic};
+pub(crate) use round::{precision as rounding_precision, round_atomic, Tie};
 pub use types::{BinaryType, IntegerType, StringType};
 /// The name type carried by an [`Atomic::QName`] value, re-exported so
 /// code outside this crate can construct `xs:QName` atomics via

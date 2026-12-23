@@ -1524,6 +1524,7 @@ data-manipulation-026
 data-manipulation-027
 data-manipulation-028
 = date
+date-018 # expects 2026-12-23T13:13:00 to lie in the future; since then F&O 3.1 section 9.4.2 makes the comparison with current-dateTime() true
 date-019
 date-019a
 date-032

@@ -45,14 +45,22 @@ whole changelog span read, the per-test verdicts of both conformance
 suites compared before and after, and, for the nine, the `xbrlstd-rs` rev
 bump that takes them, with its own gate.
 
-## Refresh: the vendored W3C test suites
+## Fix: the test runner's `any-of` stops at the first value alternative
 
-The vendored suites lag upstream: `xpath-tests/` is `w3c/qt3tests` at
-`f8987877` (2024-05-16) and `xslt-tests/` is `w3c/xslt30-test` at
-`1fcf15b0` (2023-11-17), as `vendor/README.md` records, and upstream had
-25 and 34 commits beyond them on 2026-10-03, when the round recorded that
-provenance. A refresh moves
-verdicts by construction, which is why `xbrlstd-rs`'s 2026-09 round
-deferred it. A fix moves each suite to a recorded upstream commit,
-updates `vendor/README.md`'s provenance, and explains every verdict that
-moves, before the `xbrlstd-rs` rev bump that would carry it.
+`AssertAnyOf::assert_error` (`xee-testrunner/src/testcase/assert.rs`)
+judges an expression that does not compile. It returns a failure at the
+first alternative that is not an `error`, so an `error` listed after a
+value is never tried. MapConstructor-025 allows XPST0003 as its second
+alternative, which is what xee answers, and is in the filter as failing
+(read and run 2026-12-25). A fix goes on to the next alternative. Tried
+in a scratch copy the same day, six tests of the XPath suite then pass
+and leave the filter (MapConstructor-025, K-FunctionCallExpr-18 to -21,
+K2-NameTest-84), and no other verdict moves in either suite.
+
+## Fix: a stylesheet of version 1.0 runs under the 3.0 rules
+
+Xee does not support XSLT 1.0 behaviour, which is optional (XSLT 3.0
+section 3.9), and a processor that does not is to raise XTDE0160 where a
+stylesheet asks for it. Xee evaluates it under the 3.0 rules instead:
+`a=1` of an element `A` is FORG0001, where 1.0 behaviour gives false
+(expression-4302, run 2026-12-25).

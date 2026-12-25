@@ -92,10 +92,10 @@ project. Contributions are encouraged!
   Functions and Operators 3.1](https://www.w3.org/TR/xpath-functions-31/) are
   not yet implemented. Contributions are welcome!
 
-- Of the 21859 tests in the QT3 test suite (vendored into `vendor/xpath-tests`)
-  that match the features we support (so excluding XQuery tests), we support
-  over have 20130 at the time of writing. The failures are mostly due to
-  missing library implementation.
+- Of the 21865 tests in the QT3 test suite (vendored into `vendor/xpath-tests`)
+  that match the features we support (so excluding XQuery tests), 20347 pass
+  (2026-12-25). The failures are mostly due to missing library
+  implementation.
 
 - XMLSchema support. While the basic `xs:*` data types as defined by XML Schema
   are implemented, deep XML Schema integration does not exist.

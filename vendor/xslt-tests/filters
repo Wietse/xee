@@ -921,6 +921,7 @@ backwards-041
 backwards-042
 backwards-043
 backwards-045
+backwards-046
 = base-uri
 base-uri-001
 base-uri-002
@@ -2574,6 +2575,7 @@ expression-3901
 expression-4001
 expression-4101
 expression-4301
+expression-4302 # XPath 1.0 compatibility mode is not supported
 expression-4401
 expression-4402
 = extension-functions
@@ -3687,6 +3689,9 @@ maps-014
 maps-015
 maps-016
 maps-017
+maps-018
+maps-019
+maps-020
 maps-901a
 maps-901b
 maps-901c
@@ -6176,6 +6181,8 @@ regex-syntax-0285
 regex-syntax-0286
 regex-syntax-0287
 regex-syntax-0288
+regex-syntax-0288a
+regex-syntax-0288b
 regex-syntax-0289
 regex-syntax-0290
 regex-syntax-0291
@@ -6256,8 +6263,8 @@ regex-syntax-0365
 regex-syntax-0366
 regex-syntax-0367
 regex-syntax-0368
-regex-syntax-0369
 regex-syntax-0370
+regex-syntax-0370a
 regex-syntax-0371
 regex-syntax-0372
 regex-syntax-0373
@@ -6348,7 +6355,6 @@ regex-syntax-0457
 regex-syntax-0458
 regex-syntax-0459
 regex-syntax-0460
-regex-syntax-0461
 regex-syntax-0462
 regex-syntax-0463
 regex-syntax-0464
@@ -6868,7 +6874,6 @@ regex-syntax-0977
 regex-syntax-0978
 regex-syntax-0979
 regex-syntax-0980
-regex-syntax-0981
 regex-syntax-0982
 regex-syntax-0983
 regex-syntax-0984
@@ -10189,6 +10194,7 @@ static-028
 static-029
 static-030
 static-031
+static-032
 = stream-available
 stream-available-001
 stream-available-002
@@ -11264,7 +11270,6 @@ sx-treat-103
 sx-treat-104
 sx-treat-104a
 sx-treat-105
-sx-treat-105a
 sx-treat-106
 sx-treat-106a
 sx-treat-107

@@ -108,126 +108,23 @@ impl Sequence {
         xot: &Xot,
     ) -> error::Result<Self> {
         match t {
-            ast::SequenceType::Empty => {
-                if self.is_empty() {
-                    Ok(self)
-                } else {
-                    Err(error::Error::XPTY0004)
-                }
-            }
-            ast::SequenceType::Item(occurrence_item) => self.occurrence_item_matching(
-                occurrence_item,
-                cast_or_promote_atomic,
-                check_function,
-                provider,
-                xot,
-            ),
-        }
-    }
-
-    fn occurrence_item_matching(
-        self,
-        occurrence_item: &ast::Item,
-        cast_or_promote_atomic: &impl Fn(atomic::Atomic, Xs) -> error::Result<atomic::Atomic>,
-        check_function: &impl Fn(&ast::FunctionTest, &Item) -> error::Result<()>,
-        provider: Option<&dyn NodeTypedValueProvider>,
-        xot: &Xot,
-    ) -> error::Result<Self> {
-        match &occurrence_item.item_type {
-            ast::ItemType::AtomicOrUnionType(xs) => self.atomic_occurrence_item_matching(
+            ast::SequenceType::Item(
+                occurrence_item @ ast::Item {
+                    item_type: ast::ItemType::AtomicOrUnionType(xs),
+                    ..
+                },
+            ) => self.atomic_occurrence_item_matching(
                 occurrence_item,
                 cast_or_promote_atomic,
                 *xs,
                 provider,
                 xot,
             ),
-            _ => self.non_atomic_occurrence_item_matching(
-                occurrence_item,
-                cast_or_promote_atomic,
-                check_function,
-                provider,
-                xot,
-            ),
-        }
-    }
-
-    // there is some duplication here for performance reasons; non-atomic
-    // occurrence type matching doesn't have to handle casting or promotion
-
-    fn non_atomic_occurrence_item_matching(
-        self,
-        occurrence_item: &ast::Item,
-        cast_or_promote_atomic: &impl Fn(atomic::Atomic, Xs) -> error::Result<atomic::Atomic>,
-        check_function: &impl Fn(&ast::FunctionTest, &Item) -> error::Result<()>,
-        provider: Option<&dyn NodeTypedValueProvider>,
-        xot: &Xot,
-    ) -> error::Result<Self> {
-        match occurrence_item.occurrence {
-            ast::Occurrence::One => {
-                let one = one(self.iter())?;
-                one.non_atomic_item_type_matching(
-                    &occurrence_item.item_type,
-                    cast_or_promote_atomic,
-                    check_function,
-                    provider,
-                    xot,
-                )?;
-            }
-            ast::Occurrence::Option => {
-                let option = option(self.iter())?;
-                if let Some(item) = option {
-                    item.non_atomic_item_type_matching(
-                        &occurrence_item.item_type,
-                        cast_or_promote_atomic,
-                        check_function,
-                        provider,
-                        xot,
-                    )?;
-                }
-            }
-            ast::Occurrence::Many => {
-                match occurrence_item.item_type {
-                    ast::ItemType::Item => {
-                        // we don't have to do anything, as we already know
-                        // all items are items
-                    }
-                    _ => {
-                        for item in self.iter() {
-                            item.non_atomic_item_type_matching(
-                                &occurrence_item.item_type,
-                                cast_or_promote_atomic,
-                                check_function,
-                                provider,
-                                xot,
-                            )?;
-                        }
-                    }
-                }
-            }
-            ast::Occurrence::NonEmpty => {
-                if self.is_empty() {
-                    return Err(error::Error::XPTY0004);
-                }
-                match occurrence_item.item_type {
-                    ast::ItemType::Item => {
-                        // we don't have to do anything, as we already know
-                        // all items are items
-                    }
-                    _ => {
-                        for item in self.iter() {
-                            item.non_atomic_item_type_matching(
-                                &occurrence_item.item_type,
-                                cast_or_promote_atomic,
-                                check_function,
-                                provider,
-                                xot,
-                            )?;
-                        }
-                    }
-                }
+            _ => {
+                self.matches_unconverted(t, check_function, xot)?;
+                Ok(self)
             }
         }
-        Ok(self)
     }
 
     fn atomic_occurrence_item_matching(
@@ -250,7 +147,9 @@ impl Sequence {
                     let atom = atom?.atomic_type_matching(xs, cast_or_promote_atomic)?;
                     Ok(atom.into())
                 } else {
-                    Ok(self)
+                    // The atomized value, which is empty where the
+                    // argument need not be.
+                    Ok(Self::default())
                 }
             }
             ast::Occurrence::Many => {
@@ -261,83 +160,104 @@ impl Sequence {
                 Ok(atoms.into())
             }
             ast::Occurrence::NonEmpty => {
-                if self.is_empty() {
-                    return Err(error::Error::XPTY0004);
-                }
                 let mut atoms = Vec::with_capacity(self.len());
                 for atom in self.atomized(provider, xot) {
                     atoms.push(atom?.atomic_type_matching(xs, cast_or_promote_atomic)?);
+                }
+                if atoms.is_empty() {
+                    return Err(error::Error::XPTY0004);
                 }
                 Ok(atoms.into())
             }
         }
     }
+
+    /// Whether the value matches the type as it is, by the rules for
+    /// SequenceType matching (XPath 3.1 §2.5.5): nothing is atomized, cast
+    /// or promoted. An array's member and a map's value are held to their
+    /// type so, also where the array or the map is an argument, since the
+    /// function conversion rules (§3.1.5.2) convert neither. A function is
+    /// held to `check_function` at any depth.
+    fn matches_unconverted(
+        &self,
+        t: &ast::SequenceType,
+        check_function: &impl Fn(&ast::FunctionTest, &Item) -> error::Result<()>,
+        xot: &Xot,
+    ) -> error::Result<()> {
+        let ast::SequenceType::Item(ast::Item {
+            item_type,
+            occurrence,
+        }) = t
+        else {
+            return if self.is_empty() {
+                Ok(())
+            } else {
+                Err(error::Error::XPTY0004)
+            };
+        };
+        let count_matches = match occurrence {
+            ast::Occurrence::One => self.len() == 1,
+            ast::Occurrence::Option => self.len() <= 1,
+            ast::Occurrence::Many => true,
+            ast::Occurrence::NonEmpty => !self.is_empty(),
+        };
+        if !count_matches {
+            return Err(error::Error::XPTY0004);
+        }
+        if matches!(item_type, ast::ItemType::Item) {
+            return Ok(());
+        }
+        for item in self.iter() {
+            item.matches_unconverted(item_type, check_function, xot)?;
+        }
+        Ok(())
+    }
 }
 
 impl Item {
-    pub(crate) fn non_atomic_item_type_matching(
-        self,
+    /// Whether the item matches the type as it is (XPath 3.1 §2.5.5.2).
+    fn matches_unconverted(
+        &self,
         item_type: &ast::ItemType,
-        cast_or_promote_atomic: &impl Fn(atomic::Atomic, Xs) -> error::Result<atomic::Atomic>,
         check_function: &impl Fn(&ast::FunctionTest, &Item) -> error::Result<()>,
-        provider: Option<&dyn NodeTypedValueProvider>,
         xot: &Xot,
     ) -> error::Result<()> {
         match item_type {
-            ast::ItemType::Item => {}
-            ast::ItemType::AtomicOrUnionType(_) => {
-                unreachable!()
-            }
-            ast::ItemType::KindTest(kind_test) => {
-                self.kind_test_matching(kind_test, xot)?;
-            }
-            ast::ItemType::FunctionTest(function_test) => {
-                check_function(function_test, &self)?;
-            }
-            ast::ItemType::MapTest(map_test) => match map_test {
-                ast::MapTest::AnyMapTest => {
-                    if !self.is_map() {
-                        return Err(error::Error::XPTY0004);
-                    }
-                }
-                ast::MapTest::TypedMapTest(typed_map_test) => {
-                    let map = self.to_map()?;
-                    for (key, value) in map.entries() {
-                        key.clone().atomic_type_matching(
-                            typed_map_test.key_type,
-                            cast_or_promote_atomic,
-                        )?;
-                        value.clone().sequence_type_matching_convert(
-                            &typed_map_test.value_type,
-                            cast_or_promote_atomic,
-                            check_function,
-                            provider,
-                            xot,
-                        )?;
-                    }
-                }
+            ast::ItemType::Item => Ok(()),
+            ast::ItemType::AtomicOrUnionType(xs) => match self {
+                Item::Atomic(atom) => atom.matches_unconverted(*xs),
+                Item::Node(_) | Item::Function(_) => Err(error::Error::XPTY0004),
             },
-            ast::ItemType::ArrayTest(array_test) => match array_test {
-                ast::ArrayTest::AnyArrayTest => {
-                    if !self.is_array() {
-                        return Err(error::Error::XPTY0004);
-                    }
+            ast::ItemType::KindTest(kind_test) => self.kind_test_matching(kind_test, xot),
+            ast::ItemType::FunctionTest(function_test) => check_function(function_test, self),
+            ast::ItemType::MapTest(ast::MapTest::AnyMapTest) => {
+                if self.is_map() {
+                    Ok(())
+                } else {
+                    Err(error::Error::XPTY0004)
                 }
-                ast::ArrayTest::TypedArrayTest(typed_array_test) => {
-                    let array = self.to_array()?;
-                    for sequence in array.iter() {
-                        sequence.clone().sequence_type_matching_convert(
-                            &typed_array_test.item_type,
-                            cast_or_promote_atomic,
-                            check_function,
-                            provider,
-                            xot,
-                        )?;
-                    }
+            }
+            ast::ItemType::MapTest(ast::MapTest::TypedMapTest(test)) => {
+                for (key, value) in self.to_map()?.entries() {
+                    key.matches_unconverted(test.key_type)?;
+                    value.matches_unconverted(&test.value_type, check_function, xot)?;
                 }
-            },
+                Ok(())
+            }
+            ast::ItemType::ArrayTest(ast::ArrayTest::AnyArrayTest) => {
+                if self.is_array() {
+                    Ok(())
+                } else {
+                    Err(error::Error::XPTY0004)
+                }
+            }
+            ast::ItemType::ArrayTest(ast::ArrayTest::TypedArrayTest(test)) => {
+                for member in self.to_array()?.iter() {
+                    member.matches_unconverted(&test.item_type, check_function, xot)?;
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     fn kind_test_matching(&self, kind_test: &ast::KindTest, xot: &Xot) -> error::Result<()> {
@@ -444,9 +364,15 @@ impl atomic::Atomic {
         cast_or_promote_atomic: &impl Fn(atomic::Atomic, Xs) -> error::Result<atomic::Atomic>,
     ) -> error::Result<Self> {
         let atom = cast_or_promote_atomic(self, xs)?;
-        let schema_type = atom.schema_type();
+        atom.matches_unconverted(xs)?;
+        Ok(atom)
+    }
+
+    /// Whether the value's type is the type or derives from it.
+    fn matches_unconverted(&self, xs: Xs) -> error::Result<()> {
+        let schema_type = self.schema_type();
         if schema_type.derives_from(xs) || schema_type.matches(xs) {
-            Ok(atom)
+            Ok(())
         } else {
             Err(error::Error::XPTY0004)
         }

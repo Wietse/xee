@@ -1692,7 +1692,6 @@ fn-union-node-args-010
 = prod-AllowingEmpty
 = prod-Annotation
 = prod-ArrayTest
-ArrayTest-079
 ArrayTest-084
 = prod-ArrowPostfix
 = prod-AxisStep
@@ -1803,7 +1802,6 @@ Lookup-211
 = prod-MapConstructor
 MapConstructor-025
 = prod-MapTest
-MapTest-020
 MapTest-059
 MapTest-063
 MapTest-064

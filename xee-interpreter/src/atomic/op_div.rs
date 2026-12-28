@@ -129,11 +129,12 @@ fn op_divide_day_time_duration_by_double(
         return Err(error::Error::FOCA0005);
     }
     if b.is_zero() {
-        return Err(error::Error::FODT0001);
+        return Err(error::Error::FODT0002);
     }
     let a = a.num_milliseconds() as f64;
     let total = duration_i64(a / b)?;
-    Ok(chrono::Duration::milliseconds(total).into())
+    let quotient = chrono::Duration::try_milliseconds(total).ok_or(error::Error::FODT0002)?;
+    Ok(quotient.into())
 }
 
 fn op_divide_year_month_duration_by_year_month_duration(

@@ -114,5 +114,6 @@ fn op_multiply_day_time_duration_by_double(
     }
     let a = a.num_milliseconds() as f64;
     let total = duration_i64(a * b)?;
-    Ok(chrono::Duration::milliseconds(total).into())
+    let product = chrono::Duration::try_milliseconds(total).ok_or(error::Error::FODT0002)?;
+    Ok(product.into())
 }

@@ -104,7 +104,7 @@ impl MapKey {
                     MapKey::NaiveDateTime(d.date_time)
                 }
             }
-            Atomic::DateTimeStamp(d) => MapKey::DateTime(d.naive_local()),
+            Atomic::DateTimeStamp(d) => MapKey::DateTime(d.naive_utc()),
             // times and dates with a timezone are stored as a chrono
             // datetime (but separately), or they are stored as a naive
             // time or date
@@ -277,7 +277,8 @@ mod tests {
                 .and_hms_milli_opt(1, 2, 3, 456)
                 .unwrap(),
             Some(chrono::offset::Utc.fix()),
-        );
+        )
+        .unwrap();
         // put it at the same time, but in timezone one hour ahead
         let b_date_time = NaiveDateTimeWithOffset::new(
             chrono::NaiveDate::from_ymd_opt(2020, 1, 2)
@@ -285,7 +286,8 @@ mod tests {
                 .and_hms_milli_opt(2, 2, 3, 456)
                 .unwrap(),
             Some(chrono::FixedOffset::east_opt(60 * 60).unwrap()),
-        );
+        )
+        .unwrap();
 
         let a: Atomic = Atomic::DateTime(a_date_time.into());
         let b: Atomic = Atomic::DateTime(b_date_time.into());
@@ -301,14 +303,16 @@ mod tests {
                 .and_hms_milli_opt(3, 2, 3, 456)
                 .unwrap(),
             None,
-        );
+        )
+        .unwrap();
         let b_date_time = NaiveDateTimeWithOffset::new(
             chrono::NaiveDate::from_ymd_opt(2020, 1, 2)
                 .unwrap()
                 .and_hms_milli_opt(3, 2, 3, 456)
                 .unwrap(),
             None,
-        );
+        )
+        .unwrap();
 
         let a: Atomic = Atomic::DateTime(a_date_time.into());
         let b: Atomic = Atomic::DateTime(b_date_time.into());
@@ -324,14 +328,16 @@ mod tests {
                 .and_hms_milli_opt(3, 2, 3, 456)
                 .unwrap(),
             Some(chrono::offset::Utc.fix()),
-        );
+        )
+        .unwrap();
         let b_date_time = NaiveDateTimeWithOffset::new(
             chrono::NaiveDate::from_ymd_opt(2020, 1, 2)
                 .unwrap()
                 .and_hms_milli_opt(3, 2, 3, 456)
                 .unwrap(),
             None,
-        );
+        )
+        .unwrap();
 
         let a: Atomic = Atomic::DateTime(a_date_time.into());
         let b: Atomic = Atomic::DateTime(b_date_time.into());

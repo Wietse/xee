@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use chrono::Offset;
 use ibig::IBig;
 use rust_decimal::Decimal;
 
@@ -10,7 +9,8 @@ use crate::error;
 use super::cast_binary::cast_binary_arithmetic;
 use super::datetime::ToDateTimeStamp;
 use super::datetime::{
-    NaiveDateTimeWithOffset, NaiveDateWithOffset, NaiveTimeWithOffset, YearMonthDuration,
+    add_months, date_time_stamp, in_range, local_date_time, NaiveDateTimeWithOffset,
+    NaiveDateWithOffset, NaiveTimeWithOffset, YearMonthDuration,
 };
 
 pub(crate) fn op_subtract(
@@ -105,32 +105,32 @@ fn op_subtract_dates(
     op_subtract_date_time_stamps(a, b)
 }
 
+/// The months a subtraction adds.
+fn negated(months: i64) -> error::Result<i64> {
+    months.checked_neg().ok_or(error::Error::FODT0001)
+}
+
 fn op_subtract_year_month_duration_from_date(
     a: Rc<NaiveDateWithOffset>,
     b: YearMonthDuration,
 ) -> error::Result<atomic::Atomic> {
     let a = a.as_ref();
-    let date = a.date;
-    let new_date = if b.months >= 0 {
-        date.checked_sub_months(chrono::Months::new(b.months as u32))
-            .ok_or(error::Error::FOAR0002)
-    } else {
-        date.checked_add_months(chrono::Months::new(b.months.unsigned_abs() as u32))
-            .ok_or(error::Error::FOAR0002)
-    }?;
+    let new_date = add_months(a.date, negated(b.months)?)?;
 
-    Ok(NaiveDateWithOffset::new(new_date, a.offset).into())
+    Ok(NaiveDateWithOffset::new(new_date, a.offset)?.into())
 }
 
 fn op_subtract_day_time_duration_from_date(
     a: Rc<NaiveDateWithOffset>,
     b: chrono::Duration,
 ) -> error::Result<atomic::Atomic> {
-    let offset = a.as_ref().offset;
-    let a = a.to_date_time_stamp(chrono::offset::Utc.fix());
-    let a = a.checked_sub_signed(b).ok_or(error::Error::FOAR0002)?;
-    let new_date = a.date_naive();
-    Ok(NaiveDateWithOffset::new(new_date, offset).into())
+    // From the first moment of the day, whose offset moves with it.
+    let new_date_time = a
+        .date
+        .and_time(chrono::NaiveTime::MIN)
+        .checked_sub_signed(b)
+        .ok_or(error::Error::FODT0001)?;
+    Ok(NaiveDateWithOffset::new(new_date_time.date(), a.offset)?.into())
 }
 
 fn op_subtract_times(
@@ -192,37 +192,24 @@ fn op_subtract_year_month_duration_from_date_time(
     b: YearMonthDuration,
 ) -> error::Result<atomic::Atomic> {
     let a = a.as_ref();
-    let date_time = a.date_time;
-    let new_date_time = if b.months >= 0 {
-        date_time
-            .checked_sub_months(chrono::Months::new(b.months as u32))
-            .ok_or(error::Error::FOAR0002)
-    } else {
-        date_time
-            .checked_add_months(chrono::Months::new(b.months.unsigned_abs() as u32))
-            .ok_or(error::Error::FOAR0002)
-    }?;
+    let new_date = add_months(a.date_time.date(), negated(b.months)?)?;
+    let new_date_time = new_date.and_time(a.date_time.time());
 
-    Ok(NaiveDateTimeWithOffset::new(new_date_time, a.offset).into())
+    Ok(NaiveDateTimeWithOffset::new(new_date_time, a.offset)?.into())
 }
 
 fn op_subtract_year_month_duration_from_date_time_stamp(
     a: Rc<chrono::DateTime<chrono::FixedOffset>>,
     b: YearMonthDuration,
 ) -> error::Result<atomic::Atomic> {
-    let a = a.as_ref();
-    let date_time = *a;
-    let new_date_time = if b.months >= 0 {
-        date_time
-            .checked_sub_months(chrono::Months::new(b.months as u32))
-            .ok_or(error::Error::FOAR0002)
-    } else {
-        date_time
-            .checked_add_months(chrono::Months::new(b.months.unsigned_abs() as u32))
-            .ok_or(error::Error::FOAR0002)
-    }?;
+    let local = local_date_time(&a)?;
+    let new_date = in_range(add_months(local.date(), negated(b.months)?)?)?;
+    let new_local = new_date.and_time(local.time());
 
-    Ok(new_date_time.into())
+    date_time_stamp(chrono::DateTime::from_naive_utc_and_offset(
+        new_local - *a.offset(),
+        *a.offset(),
+    ))
 }
 
 fn op_subtract_day_time_duration_from_date_time(
@@ -233,8 +220,8 @@ fn op_subtract_day_time_duration_from_date_time(
         .as_ref()
         .date_time
         .checked_sub_signed(b)
-        .ok_or(error::Error::FOAR0002)?;
-    Ok(NaiveDateTimeWithOffset::new(new_date_time, a.as_ref().offset).into())
+        .ok_or(error::Error::FODT0001)?;
+    Ok(NaiveDateTimeWithOffset::new(new_date_time, a.as_ref().offset)?.into())
 }
 
 fn op_subtract_day_time_duration_from_date_time_stamp(
@@ -243,8 +230,8 @@ fn op_subtract_day_time_duration_from_date_time_stamp(
 ) -> error::Result<atomic::Atomic> {
     let new_date_time = (*a.as_ref())
         .checked_sub_signed(b)
-        .ok_or(error::Error::FOAR0002)?;
-    Ok(new_date_time.into())
+        .ok_or(error::Error::FODT0001)?;
+    date_time_stamp(new_date_time)
 }
 
 fn op_subtract_year_month_durations(
@@ -254,7 +241,7 @@ fn op_subtract_year_month_durations(
     let new_months = a
         .months
         .checked_sub(b.months)
-        .ok_or(error::Error::FOAR0002)?;
+        .ok_or(error::Error::FODT0002)?;
     Ok(YearMonthDuration { months: new_months }.into())
 }
 
@@ -264,7 +251,59 @@ fn op_subtract_day_time_durations(
 ) -> error::Result<atomic::Atomic> {
     let new_duration = (*a.as_ref())
         .checked_sub(b.as_ref())
-        .ok_or(error::Error::FOAR0002)?;
+        .ok_or(error::Error::FODT0002)?;
 
     Ok(new_duration.into())
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+    use crate::atomic::op_add::op_add;
+    use chrono::Offset;
+
+    fn stamp(text: &str) -> atomic::Atomic {
+        chrono::DateTime::parse_from_rfc3339(text).unwrap().into()
+    }
+
+    /// A stamp of the host is not of the range by construction.
+    #[test]
+    fn a_stamp_at_the_end_of_chronos_range_is_an_overflow() {
+        let zero = chrono::offset::Utc.fix();
+        let month = || atomic::Atomic::from(YearMonthDuration::new(1));
+        for (utc, hours) in [
+            (chrono::NaiveDateTime::MAX, 1),
+            (chrono::NaiveDateTime::MIN, -1),
+        ] {
+            let offset = chrono::FixedOffset::east_opt(hours * 3600).unwrap();
+            let stamp = || chrono::DateTime::from_naive_utc_and_offset(utc, offset).into();
+            let overflow = Err(error::Error::FODT0001);
+            assert_eq!(op_add(stamp(), month()), overflow);
+            assert_eq!(op_subtract(stamp(), month(), zero), overflow);
+        }
+    }
+
+    /// Months move the local date of a stamp and keep its time and offset
+    /// (F&O 3.1 section 9.7), where the UTC date is another day.
+    #[test]
+    fn months_move_the_local_date_of_a_stamp() {
+        let zero = chrono::offset::Utc.fix();
+        let month = || atomic::Atomic::from(YearMonthDuration::new(1));
+        for (from, to) in [
+            ("2025-01-31T02:00:00+05:00", "2025-02-28T02:00:00+05:00"),
+            ("2025-01-30T22:00:00-05:00", "2025-02-28T22:00:00-05:00"),
+        ] {
+            assert_eq!(op_add(stamp(from), month()), Ok(stamp(to)), "{from}");
+        }
+        for (from, to) in [
+            ("2025-03-31T02:00:00+05:00", "2025-02-28T02:00:00+05:00"),
+            ("2025-03-30T22:00:00-05:00", "2025-02-28T22:00:00-05:00"),
+        ] {
+            assert_eq!(
+                op_subtract(stamp(from), month(), zero),
+                Ok(stamp(to)),
+                "{from}"
+            );
+        }
+    }
 }

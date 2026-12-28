@@ -34,7 +34,7 @@ fn date_time(
             Ok(Some(NaiveDateTimeWithOffset::new(
                 arg1.date.and_time(arg2.time),
                 offset,
-            )))
+            )?))
         }
         (Some(_), None) => Ok(None),
         (None, Some(_)) => Ok(None),
@@ -194,13 +194,18 @@ fn adjust_date_time_to_timezone(
                 // now we need to take the same time in this offset
                 let stamp = stamp.with_timezone(&offset);
                 // now we get the naive datetime local again
-                stamp.naive_local()
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "two offsets are less than the two days `arg` is inside the range"
+                )]
+                let local = stamp.naive_local();
+                local
             } else {
                 arg.date_time
             };
-            Ok(Some(NaiveDateTimeWithOffset::new(date_time, Some(offset))))
+            Ok(Some(NaiveDateTimeWithOffset::new(date_time, Some(offset))?))
         }
-        (Some(arg), None) => Ok(Some(NaiveDateTimeWithOffset::new(arg.date_time, None))),
+        (Some(arg), None) => Ok(Some(NaiveDateTimeWithOffset::new(arg.date_time, None)?)),
         (None, _) => Ok(None),
     }
 }
@@ -238,9 +243,9 @@ fn adjust_date_to_timezone(
             Ok(Some(NaiveDateWithOffset::new(
                 stamp.naive_utc().date(),
                 Some(offset),
-            )))
+            )?))
         }
-        (Some(arg), None) => Ok(Some(NaiveDateWithOffset::new(arg.date, None))),
+        (Some(arg), None) => Ok(Some(NaiveDateWithOffset::new(arg.date, None)?)),
         (None, _) => Ok(None),
     }
 }
@@ -330,7 +335,7 @@ fn duration_to_offset(
 fn parse_ietf_date(value: Option<&str>) -> error::Result<Option<NaiveDateTimeWithOffset>> {
     if let Some(value) = value {
         match chrono::DateTime::parse_from_rfc2822(value.trim()) {
-            Ok(date_time) => Ok(Some(date_time.into())),
+            Ok(date_time) => Ok(Some(date_time.try_into()?)),
             Err(_) => Err(error::Error::FORG0010),
         }
     } else {

@@ -7,16 +7,12 @@ use crate::atomic;
 use crate::error;
 
 use super::cast_binary::cast_binary_arithmetic;
-use super::datetime::ToDateTimeStamp;
 use super::datetime::{
-    NaiveDateTimeWithOffset, NaiveDateWithOffset, NaiveTimeWithOffset, YearMonthDuration,
+    add_months, date_time_stamp, in_range, local_date_time, NaiveDateTimeWithOffset,
+    NaiveDateWithOffset, NaiveTimeWithOffset, YearMonthDuration,
 };
 
-pub(crate) fn op_add(
-    a: atomic::Atomic,
-    b: atomic::Atomic,
-    default_offset: chrono::FixedOffset,
-) -> error::Result<atomic::Atomic> {
+pub(crate) fn op_add(a: atomic::Atomic, b: atomic::Atomic) -> error::Result<atomic::Atomic> {
     use atomic::Atomic;
 
     let (a, b) = cast_binary_arithmetic(a, b)?;
@@ -34,7 +30,7 @@ pub(crate) fn op_add(
         // op:add-dayTimeDuration-to-date(A, B) -> xs:date
         (Atomic::Date(a), Atomic::DayTimeDuration(b))
         | (Atomic::DayTimeDuration(b), Atomic::Date(a)) => {
-            Ok(op_add_day_time_duration_to_date(a, *b, default_offset)?)
+            Ok(op_add_day_time_duration_to_date(a, *b)?)
         }
         // op:add-dayTimeDuration-to-time(A, B) -> xs:time
         (Atomic::Time(a), Atomic::DayTimeDuration(b))
@@ -89,28 +85,22 @@ fn op_add_year_month_duration_to_date(
     b: YearMonthDuration,
 ) -> error::Result<atomic::Atomic> {
     let a = a.as_ref();
-    let date = a.date;
-    let new_date = if b.months >= 0 {
-        date.checked_add_months(chrono::Months::new(b.months as u32))
-            .ok_or(error::Error::FOAR0002)
-    } else {
-        date.checked_sub_months(chrono::Months::new(b.months.unsigned_abs() as u32))
-            .ok_or(error::Error::FOAR0002)
-    }?;
+    let new_date = add_months(a.date, b.months)?;
 
-    Ok(NaiveDateWithOffset::new(new_date, a.offset).into())
+    Ok(NaiveDateWithOffset::new(new_date, a.offset)?.into())
 }
 
 fn op_add_day_time_duration_to_date(
     a: Rc<NaiveDateWithOffset>,
     b: chrono::Duration,
-    default_offset: chrono::FixedOffset,
 ) -> error::Result<atomic::Atomic> {
-    let offset = a.as_ref().offset;
-    let a = a.to_date_time_stamp(default_offset);
-    let a = a.checked_add_signed(b).ok_or(error::Error::FOAR0002)?;
-    let new_date = a.date_naive();
-    Ok(NaiveDateWithOffset::new(new_date, offset).into())
+    // From the first moment of the day, whose offset moves with it.
+    let new_date_time = a
+        .date
+        .and_time(chrono::NaiveTime::MIN)
+        .checked_add_signed(b)
+        .ok_or(error::Error::FODT0001)?;
+    Ok(NaiveDateWithOffset::new(new_date_time.date(), a.offset)?.into())
 }
 
 fn op_add_day_time_duration_to_time(
@@ -127,37 +117,24 @@ fn op_add_year_month_duration_to_date_time(
     b: YearMonthDuration,
 ) -> error::Result<atomic::Atomic> {
     let a = a.as_ref();
-    let date_time = a.date_time;
-    let new_date_time = if b.months >= 0 {
-        date_time
-            .checked_add_months(chrono::Months::new(b.months as u32))
-            .ok_or(error::Error::FOAR0002)
-    } else {
-        date_time
-            .checked_sub_months(chrono::Months::new(b.months.unsigned_abs() as u32))
-            .ok_or(error::Error::FOAR0002)
-    }?;
+    let new_date = add_months(a.date_time.date(), b.months)?;
+    let new_date_time = new_date.and_time(a.date_time.time());
 
-    Ok(NaiveDateTimeWithOffset::new(new_date_time, a.offset).into())
+    Ok(NaiveDateTimeWithOffset::new(new_date_time, a.offset)?.into())
 }
 
 fn op_add_year_month_duration_to_date_time_stamp(
     a: Rc<chrono::DateTime<chrono::FixedOffset>>,
     b: YearMonthDuration,
 ) -> error::Result<atomic::Atomic> {
-    let a = a.as_ref();
-    let date_time = *a;
-    let new_date_time = if b.months >= 0 {
-        date_time
-            .checked_add_months(chrono::Months::new(b.months as u32))
-            .ok_or(error::Error::FOAR0002)
-    } else {
-        date_time
-            .checked_sub_months(chrono::Months::new(b.months.unsigned_abs() as u32))
-            .ok_or(error::Error::FOAR0002)
-    }?;
+    let local = local_date_time(&a)?;
+    let new_date = in_range(add_months(local.date(), b.months)?)?;
+    let new_local = new_date.and_time(local.time());
 
-    Ok(new_date_time.into())
+    date_time_stamp(chrono::DateTime::from_naive_utc_and_offset(
+        new_local - *a.offset(),
+        *a.offset(),
+    ))
 }
 
 fn op_add_day_time_duration_to_date_time(
@@ -168,8 +145,8 @@ fn op_add_day_time_duration_to_date_time(
         .as_ref()
         .date_time
         .checked_add_signed(b)
-        .ok_or(error::Error::FOAR0002)?;
-    Ok(NaiveDateTimeWithOffset::new(new_date_time, a.as_ref().offset).into())
+        .ok_or(error::Error::FODT0001)?;
+    Ok(NaiveDateTimeWithOffset::new(new_date_time, a.as_ref().offset)?.into())
 }
 
 fn op_add_day_time_duration_to_date_time_stamp(
@@ -178,8 +155,8 @@ fn op_add_day_time_duration_to_date_time_stamp(
 ) -> error::Result<atomic::Atomic> {
     let new_date_time = (*a.as_ref())
         .checked_add_signed(b)
-        .ok_or(error::Error::FOAR0002)?;
-    Ok(new_date_time.into())
+        .ok_or(error::Error::FODT0001)?;
+    date_time_stamp(new_date_time)
 }
 
 fn op_add_year_month_durations(
@@ -189,7 +166,7 @@ fn op_add_year_month_durations(
     let new_months = a
         .months
         .checked_add(b.months)
-        .ok_or(error::Error::FOAR0002)?;
+        .ok_or(error::Error::FODT0002)?;
     Ok(YearMonthDuration { months: new_months }.into())
 }
 
@@ -199,7 +176,7 @@ fn op_add_day_time_durations(
 ) -> error::Result<atomic::Atomic> {
     let new_duration = (*a.as_ref())
         .checked_add(b.as_ref())
-        .ok_or(error::Error::FOAR0002)?;
+        .ok_or(error::Error::FODT0002)?;
 
     Ok(new_duration.into())
 }
@@ -208,18 +185,13 @@ fn op_add_day_time_durations(
 mod tests {
     use super::*;
 
-    use chrono::Offset;
     use ibig::ibig;
     use rust_decimal_macros::dec;
-
-    fn default_offset() -> chrono::FixedOffset {
-        chrono::offset::Utc.fix()
-    }
 
     #[test]
     fn test_decimal_add() {
         assert_eq!(
-            op_add(dec!(1.5).into(), dec!(3.7).into(), default_offset()),
+            op_add(dec!(1.5).into(), dec!(3.7).into()),
             Ok(dec!(5.2).into())
         );
     }
@@ -228,47 +200,35 @@ mod tests {
     fn test_add_decimals_overflow() {
         let a = Decimal::MAX.into();
         let b = dec!(2.7).into();
-        let result = op_add(a, b, default_offset());
+        let result = op_add(a, b);
         assert_eq!(result, Err(error::Error::FOAR0002));
     }
 
     #[test]
     fn test_integer_add() {
-        assert_eq!(
-            op_add(1i64.into(), 2i64.into(), default_offset()),
-            Ok(ibig!(3).into())
-        );
+        assert_eq!(op_add(1i64.into(), 2i64.into()), Ok(ibig!(3).into()));
     }
 
     #[test]
     fn test_float_add() {
-        assert_eq!(
-            op_add(1.5f32.into(), 2.5f32.into(), default_offset()),
-            Ok(4.0f32.into())
-        );
+        assert_eq!(op_add(1.5f32.into(), 2.5f32.into()), Ok(4.0f32.into()));
     }
 
     #[test]
     fn test_double_add() {
-        assert_eq!(
-            op_add(1.5f64.into(), 2.5f64.into(), default_offset()),
-            Ok(4.0f64.into())
-        );
+        assert_eq!(op_add(1.5f64.into(), 2.5f64.into()), Ok(4.0f64.into()));
     }
 
     #[test]
     fn test_decimal_float_add() {
-        assert_eq!(
-            op_add(dec!(1.5).into(), 2.5f32.into(), default_offset()),
-            Ok(4.0f32.into())
-        );
+        assert_eq!(op_add(dec!(1.5).into(), 2.5f32.into()), Ok(4.0f32.into()));
     }
 
     #[test]
     fn test_add_integer_decimal() {
         let a = 1i64.into();
         let b = dec!(2.7).into();
-        let result = op_add(a, b, default_offset()).unwrap();
+        let result = op_add(a, b).unwrap();
         assert_eq!(result, dec!(3.7).into());
     }
 
@@ -276,7 +236,7 @@ mod tests {
     fn test_add_double_decimal() {
         let a = 1.5f64.into();
         let b = dec!(2.7).into();
-        let result = op_add(a, b, default_offset()).unwrap();
+        let result = op_add(a, b).unwrap();
         assert_eq!(result, 4.2.into());
     }
 }

@@ -275,11 +275,8 @@ fn count(arg: &sequence::Sequence) -> IBig {
 }
 
 #[xpath_fn("fn:avg($arg as xs:anyAtomicType*) as xs:anyAtomicType?")]
-fn avg(
-    context: &DynamicContext,
-    arg: impl Iterator<Item = error::Result<Atomic>>,
-) -> error::Result<Option<Atomic>> {
-    let r = sum_atoms(arg, context.implicit_timezone())?;
+fn avg(arg: impl Iterator<Item = error::Result<Atomic>>) -> error::Result<Option<Atomic>> {
+    let r = sum_atoms(arg)?;
     let (total, count) = if let Some(r) = r {
         r
     } else {
@@ -419,11 +416,8 @@ where
 }
 
 #[xpath_fn("fn:sum($arg as xs:anyAtomicType*) as xs:anyAtomicType")]
-fn sum1(
-    context: &DynamicContext,
-    arg: impl Iterator<Item = error::Result<Atomic>>,
-) -> error::Result<Atomic> {
-    let sum = sum_atoms(arg, context.implicit_timezone())?;
+fn sum1(arg: impl Iterator<Item = error::Result<Atomic>>) -> error::Result<Atomic> {
+    let sum = sum_atoms(arg)?;
     if let Some((sum, _)) = sum {
         Ok(sum)
     } else {
@@ -433,11 +427,10 @@ fn sum1(
 
 #[xpath_fn("fn:sum($arg as xs:anyAtomicType*, $zero as xs:anyAtomicType?) as xs:anyAtomicType?")]
 fn sum2(
-    context: &DynamicContext,
     arg: impl Iterator<Item = error::Result<Atomic>>,
     zero: Option<Atomic>,
 ) -> error::Result<Option<Atomic>> {
-    let sum = sum_atoms(arg, context.implicit_timezone())?;
+    let sum = sum_atoms(arg)?;
     if let Some((sum, _)) = sum {
         Ok(Some(sum))
     } else {
@@ -447,7 +440,6 @@ fn sum2(
 
 fn sum_atoms(
     atoms: impl Iterator<Item = error::Result<Atomic>>,
-    default_offset: chrono::FixedOffset,
 ) -> error::Result<Option<(Atomic, usize)>> {
     let mut atoms = atoms.map(|atom| {
         let atom = atom?;
@@ -471,7 +463,7 @@ fn sum_atoms(
         for atom in atoms {
             let atom = atom?;
             count += 1;
-            total = op_add(total, atom, default_offset).map_err(|_| error::Error::FORG0006)?;
+            total = op_add(total, atom).map_err(|_| error::Error::FORG0006)?;
         }
         Ok(Some((total, count)))
     } else {

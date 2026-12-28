@@ -454,13 +454,21 @@ where
     }
 }
 
-// convert float to i64. If the result of the conversion
-// saturated, then we overflow
+/// A float as the count of a duration, its months or milliseconds.
+///
+/// # Errors
+///
+/// [`error::Error::FODT0002`] for one an `i64` does not hold, where the
+/// conversion would give the nearest it does.
 pub(crate) fn duration_i64(x: f64) -> error::Result<i64> {
-    if x.is_infinite() {
-        return Err(error::Error::FODT0002);
+    // 2^63, the first count past the range; its opposite is the lowest `i64`.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    let rounded = x.round();
+    if (-LIMIT..LIMIT).contains(&rounded) {
+        Ok(rounded as i64)
+    } else {
+        Err(error::Error::FODT0002)
     }
-    Ok(x.round() as i64)
 }
 
 pub(crate) fn decimal_to_integer<V>(d: Rc<Decimal>) -> error::Result<V>

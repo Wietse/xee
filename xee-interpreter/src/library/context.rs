@@ -5,6 +5,7 @@ use xee_xpath_ast::ast;
 use xee_xpath_macros::xpath_fn;
 
 use crate::atomic;
+use crate::atomic::local_date_time;
 use crate::atomic::NaiveDateWithOffset;
 use crate::atomic::NaiveTimeWithOffset;
 use crate::context::DynamicContext;
@@ -41,11 +42,11 @@ fn current_date_time(context: &DynamicContext) -> chrono::DateTime<chrono::offse
 }
 
 #[xpath_fn("fn:current-date() as xs:date")]
-fn current_date(context: &DynamicContext) -> NaiveDateWithOffset {
-    NaiveDateWithOffset {
-        date: context.current_datetime().naive_local().date(),
-        offset: Some(context.implicit_timezone()),
-    }
+fn current_date(context: &DynamicContext) -> error::Result<NaiveDateWithOffset> {
+    NaiveDateWithOffset::new(
+        local_date_time(&context.current_datetime())?.date(),
+        Some(context.implicit_timezone()),
+    )
 }
 
 #[xpath_fn("fn:current-time() as xs:time")]

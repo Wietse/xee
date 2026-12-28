@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "chrono::DateTime::naive_local", reason = "panics at the end of chrono's range; use `local_date_time` (xee-interpreter/src/atomic/datetime.rs)" },
+    { path = "chrono::DateTime::date_naive", reason = "panics at the end of chrono's range; use `local_date_time` (xee-interpreter/src/atomic/datetime.rs)" },
+]

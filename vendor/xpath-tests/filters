@@ -924,8 +924,6 @@ fn-idref-dtd-10
 fn-idref-dtd-11
 fn-idref-dtd-6
 = fn-implicit-timezone
-fn-implicit-timezone-11
-fn-implicit-timezone-12
 = fn-in-scope-prefixes
 fn-in-scope-prefixes-25
 = fn-index-of
@@ -1593,8 +1591,6 @@ UCA-params-034
 = op-dayTimeDuration-greater-than
 = op-dayTimeDuration-less-than
 = op-divide-dayTimeDuration
-K-DayTimeDurationDivide-4
-K-DayTimeDurationDivide-6
 = op-divide-dayTimeDuration-by-dayTimeDuration
 = op-divide-yearMonthDuration
 op-divide-yearMonthDuration-17

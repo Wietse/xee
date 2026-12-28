@@ -18,6 +18,84 @@ fn validate_offset(offset: Option<chrono::FixedOffset>) -> error::Result<()> {
     Ok(())
 }
 
+/// How far inside the range of [`chrono::NaiveDate`] every date and dateTime
+/// is, on either side. A shift by an offset moves one by less than a day, and
+/// no operation makes more than two of them before it checks its result, so
+/// that none leaves the range `chrono` has: past it, `chrono` panics.
+const RANGE_MARGIN: chrono::Days = chrono::Days::new(2);
+
+/// `date`, where it is one this implementation supports.
+///
+/// # Errors
+///
+/// [`error::Error::FODT0001`] for a date within [`RANGE_MARGIN`] of the end
+/// of the range `chrono` has.
+pub(crate) fn in_range(date: chrono::NaiveDate) -> error::Result<chrono::NaiveDate> {
+    let inside = date.checked_add_days(RANGE_MARGIN).is_some()
+        && date.checked_sub_days(RANGE_MARGIN).is_some();
+    inside.then_some(date).ok_or(error::Error::FODT0001)
+}
+
+/// `stamp`, where its date is one this implementation supports, in UTC and
+/// in its own offset: an operation reads it by either.
+///
+/// # Errors
+///
+/// [`error::Error::FODT0001`], as for [`in_range`].
+pub(crate) fn stamp_in_range(
+    stamp: chrono::DateTime<chrono::FixedOffset>,
+) -> error::Result<chrono::DateTime<chrono::FixedOffset>> {
+    local_date_time(&stamp)?;
+    Ok(stamp)
+}
+
+/// The local date and time of `stamp`, which a host can give a time that has
+/// none: `naive_local` panics there, and is disallowed elsewhere
+/// (`clippy.toml`).
+///
+/// # Errors
+///
+/// [`error::Error::FODT0001`], as for [`stamp_in_range`].
+pub(crate) fn local_date_time(
+    stamp: &chrono::DateTime<chrono::FixedOffset>,
+) -> error::Result<chrono::NaiveDateTime> {
+    in_range(stamp.naive_utc().date())?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "an offset is less than a day, and the UTC date was checked"
+    )]
+    let local = stamp.naive_local();
+    in_range(local.date())?;
+    Ok(local)
+}
+
+/// `stamp` as a value, where it is one this implementation supports.
+///
+/// # Errors
+///
+/// [`error::Error::FODT0001`], as for [`in_range`].
+pub(crate) fn date_time_stamp(
+    stamp: chrono::DateTime<chrono::FixedOffset>,
+) -> error::Result<Atomic> {
+    Ok(Atomic::DateTimeStamp(stamp_in_range(stamp)?.into()))
+}
+
+/// `date` moved by `months`, back where that is negative.
+///
+/// # Errors
+///
+/// [`error::Error::FODT0001`] where `chrono` has no such date.
+pub(crate) fn add_months(date: chrono::NaiveDate, months: i64) -> error::Result<chrono::NaiveDate> {
+    let count = u32::try_from(months.unsigned_abs()).map_err(|_| error::Error::FODT0001)?;
+    let count = chrono::Months::new(count);
+    if months < 0 {
+        date.checked_sub_months(count)
+    } else {
+        date.checked_add_months(count)
+    }
+    .ok_or(error::Error::FODT0001)
+}
+
 pub(crate) trait EqWithDefaultOffset: ToDateTimeStamp {
     fn eq_with_default_offset(&self, other: &Self, default_offset: chrono::FixedOffset) -> bool {
         let self_date_time_stamp = self.to_date_time_stamp(default_offset);
@@ -152,16 +230,15 @@ pub struct NaiveDateTimeWithOffset {
 
 impl From<NaiveDateTimeWithOffset> for chrono::DateTime<chrono::FixedOffset> {
     fn from(naive_date_time_with_offset: NaiveDateTimeWithOffset) -> Self {
-        let offset = naive_date_time_with_offset
-            .offset
-            .unwrap_or_else(|| chrono::offset::Utc.fix());
-        chrono::DateTime::from_naive_utc_and_offset(naive_date_time_with_offset.date_time, offset)
+        naive_date_time_with_offset.to_date_time_stamp(chrono::offset::Utc.fix())
     }
 }
 
-impl From<chrono::DateTime<chrono::FixedOffset>> for NaiveDateTimeWithOffset {
-    fn from(date_time: chrono::DateTime<chrono::FixedOffset>) -> Self {
-        NaiveDateTimeWithOffset::new(date_time.naive_local(), Some(*date_time.offset()))
+impl TryFrom<chrono::DateTime<chrono::FixedOffset>> for NaiveDateTimeWithOffset {
+    type Error = error::Error;
+
+    fn try_from(date_time: chrono::DateTime<chrono::FixedOffset>) -> Result<Self, Self::Error> {
+        NaiveDateTimeWithOffset::new(local_date_time(&date_time)?, Some(*date_time.offset()))
     }
 }
 
@@ -177,7 +254,7 @@ impl TryFrom<Atomic> for NaiveDateTimeWithOffset {
     fn try_from(a: Atomic) -> Result<Self, Self::Error> {
         match a {
             Atomic::DateTime(d) => Ok(d.as_ref().clone()),
-            Atomic::DateTimeStamp(d) => Ok((*d.as_ref()).into()),
+            Atomic::DateTimeStamp(d) => (*d.as_ref()).try_into(),
             _ => Err(error::Error::XPTY0004),
         }
     }
@@ -194,11 +271,13 @@ impl ToDateTimeStamp for NaiveDateTimeWithOffset {
 }
 
 impl NaiveDateTimeWithOffset {
+    /// An `xs:dateTime` of the supported range ([`in_range`]).
     pub(crate) fn new(
         date_time: chrono::NaiveDateTime,
         offset: Option<chrono::FixedOffset>,
-    ) -> Self {
-        Self { date_time, offset }
+    ) -> error::Result<Self> {
+        in_range(date_time.date())?;
+        Ok(Self { date_time, offset })
     }
 
     /// Construct an `xs:dateTime` value, validating the timezone offset.
@@ -207,13 +286,15 @@ impl NaiveDateTimeWithOffset {
     /// `[-PT14H, +PT14H]` at integer-minute precision. An offset outside that
     /// range, or one with a sub-minute (seconds) component that would not
     /// round-trip through the canonical lexical form, returns
-    /// [`error::Error::FODT0003`] ("invalid timezone value").
+    /// [`error::Error::FODT0003`] ("invalid timezone value"). A date at the end
+    /// of the range this implementation has returns
+    /// [`error::Error::FODT0001`].
     pub fn try_new(
         date_time: chrono::NaiveDateTime,
         offset: Option<chrono::FixedOffset>,
     ) -> error::Result<Self> {
         validate_offset(offset)?;
-        Ok(Self::new(date_time, offset))
+        Self::new(date_time, offset)
     }
 }
 
@@ -297,8 +378,13 @@ impl TryFrom<Atomic> for NaiveDateWithOffset {
 }
 
 impl NaiveDateWithOffset {
-    pub(crate) fn new(date: chrono::NaiveDate, offset: Option<chrono::FixedOffset>) -> Self {
-        Self { date, offset }
+    /// An `xs:date` of the supported range ([`in_range`]).
+    pub(crate) fn new(
+        date: chrono::NaiveDate,
+        offset: Option<chrono::FixedOffset>,
+    ) -> error::Result<Self> {
+        let date = in_range(date)?;
+        Ok(Self { date, offset })
     }
 
     /// Construct an `xs:date` value, validating the timezone offset.
@@ -309,7 +395,7 @@ impl NaiveDateWithOffset {
         offset: Option<chrono::FixedOffset>,
     ) -> error::Result<Self> {
         validate_offset(offset)?;
-        Ok(Self::new(date, offset))
+        Self::new(date, offset)
     }
 }
 
@@ -528,11 +614,13 @@ mod tests {
         let a_date = NaiveDateWithOffset::new(
             chrono::NaiveDate::from_ymd_opt(2004, 12, 25).unwrap(),
             Some(chrono::offset::Utc.fix()),
-        );
+        )
+        .unwrap();
         let b_date = NaiveDateWithOffset::new(
             chrono::NaiveDate::from_ymd_opt(2004, 12, 25).unwrap(),
             Some(chrono::FixedOffset::east_opt(60 * 60 * 7).unwrap()),
-        );
+        )
+        .unwrap();
 
         let a: Atomic = Atomic::Date(a_date.into());
         let b: Atomic = Atomic::Date(b_date.into());

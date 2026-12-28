@@ -1,4 +1,4 @@
-use chrono::{Datelike, Offset, TimeZone, Timelike};
+use chrono::{Datelike, Offset, Timelike};
 use chumsky::input::ValueInput;
 use chumsky::prelude::*;
 use chumsky::util::MaybeRef;
@@ -10,8 +10,9 @@ use crate::error;
 
 use super::cast::whitespace_collapse;
 use super::datetime::{
-    Duration, GDay, GMonth, GMonthDay, GYear, GYearMonth, NaiveDateTimeWithOffset,
-    NaiveDateWithOffset, NaiveTimeWithOffset, YearMonthDuration,
+    date_time_stamp, local_date_time, stamp_in_range, Duration, GDay, GMonth, GMonthDay, GYear,
+    GYearMonth, NaiveDateTimeWithOffset, NaiveDateWithOffset, NaiveTimeWithOffset,
+    YearMonthDuration,
 };
 
 pub(crate) type BoxedParser<'a, 'b, T> = Boxed<'a, 'b, &'a str, T, extra::Default>;
@@ -226,7 +227,7 @@ impl atomic::Atomic {
 
     fn push_canonical_year_month_duration_fragment(s: &mut String, months: i64) {
         // https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/datatypes.html#f-duYMCan
-        let months = months.abs();
+        let months = months.unsigned_abs();
         let years = months / 12;
         let months = months % 12;
         if years != 0 && months != 0 {
@@ -303,9 +304,9 @@ impl atomic::Atomic {
             atomic::Atomic::DateTime(_) => Ok(self.clone()),
             atomic::Atomic::DateTimeStamp(date_time) => Ok(atomic::Atomic::DateTime(
                 NaiveDateTimeWithOffset::new(
-                    date_time.naive_local(),
+                    local_date_time(&date_time)?,
                     Some(date_time.offset().fix()),
-                )
+                )?
                 .into(),
             )),
             atomic::Atomic::Date(date) => Ok(atomic::Atomic::DateTime(
@@ -313,7 +314,7 @@ impl atomic::Atomic {
                     date.date
                         .and_time(chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap()),
                     date.offset,
-                )
+                )?
                 .into(),
             )),
             _ => Err(error::Error::XPTY0004),
@@ -327,11 +328,8 @@ impl atomic::Atomic {
                 Self::parse_date_time_stamp(&s)
             }
             atomic::Atomic::DateTime(date_time) => {
-                if let Some(offset) = date_time.offset {
-                    Ok(atomic::Atomic::DateTimeStamp(
-                        chrono::DateTime::from_naive_utc_and_offset(date_time.date_time, offset)
-                            .into(),
-                    ))
+                if date_time.offset.is_some() {
+                    date_time_stamp(date_time.as_ref().clone().into())
                 } else {
                     Err(error::Error::XPTY0004)
                 }
@@ -362,13 +360,13 @@ impl atomic::Atomic {
             atomic::Atomic::String(atomic::StringType::AnyURI, _) => Err(error::Error::XPTY0004),
             atomic::Atomic::Untyped(s) | atomic::Atomic::String(_, s) => Self::parse_date(&s),
             atomic::Atomic::DateTime(date_time) => Ok(atomic::Atomic::Date(
-                NaiveDateWithOffset::new(date_time.date_time.date(), date_time.offset).into(),
+                NaiveDateWithOffset::new(date_time.date_time.date(), date_time.offset)?.into(),
             )),
             atomic::Atomic::DateTimeStamp(date_time) => Ok(atomic::Atomic::Date(
                 NaiveDateWithOffset::new(
-                    date_time.naive_utc().date(),
+                    local_date_time(&date_time)?.date(),
                     Some(date_time.offset().fix()),
-                )
+                )?
                 .into(),
             )),
             atomic::Atomic::Date(_) => Ok(self.clone()),
@@ -904,7 +902,7 @@ fn date_parser<'a>() -> impl Parser<'a, &'a str, NaiveDateWithOffset, MyExtra> {
     let tz = tz_parser().boxed();
     date.then(tz.or_not())
         .then_ignore(end())
-        .map(|(date, offset)| NaiveDateWithOffset::new(date, offset))
+        .try_map(|(date, offset), _| Ok(NaiveDateWithOffset::new(date, offset)?))
 }
 
 fn hour_parser<'a>() -> impl Parser<'a, &'a str, u32, MyExtra> {
@@ -961,15 +959,15 @@ fn date_time_fragment_parser<'a>() -> impl Parser<'a, &'a str, chrono::NaiveDate
     let time = time_fragment_parser().boxed();
     date.then_ignore(just('T'))
         .then(time)
-        .map(|(date, (time, twentyfour))| {
-            let dt = date.and_time(time);
-            if twentyfour {
-                // we're one day behind now, as we went to 0:00.
-                // move into the next day
-                dt + chrono::Duration::days(1)
+        .try_map(|(date, (time, twentyfour)), _| {
+            // 24:00 was read as 0:00, which is one day behind.
+            let date = if twentyfour {
+                date.succ_opt()
+                    .ok_or(ParserError::Error(error::Error::FODT0001))?
             } else {
-                dt
-            }
+                date
+            };
+            Ok(date.and_time(time))
         })
 }
 
@@ -978,16 +976,17 @@ fn date_time_parser<'a>() -> impl Parser<'a, &'a str, NaiveDateTimeWithOffset, M
     let tz = tz_parser().boxed();
     date_time
         .then(tz.or_not())
-        .map(|(date_time, offset)| NaiveDateTimeWithOffset::new(date_time, offset))
+        .try_map(|(date_time, offset), _| Ok(NaiveDateTimeWithOffset::new(date_time, offset)?))
 }
 
 fn date_time_stamp_parser<'a>(
 ) -> impl Parser<'a, &'a str, chrono::DateTime<chrono::FixedOffset>, MyExtra> {
     let date_time = date_time_fragment_parser().boxed();
     let tz = tz_parser().boxed();
-    date_time
-        .then(tz)
-        .map(|(date_time, tz)| tz.from_utc_datetime(&date_time))
+    date_time.then(tz).try_map(|(date_time, tz), _| {
+        let local = NaiveDateTimeWithOffset::new(date_time, Some(tz))?;
+        Ok(stamp_in_range(local.into())?)
+    })
 }
 
 fn offset_time_parser<'a>() -> impl Parser<'a, &'a str, i32, MyExtra> {
@@ -1263,6 +1262,7 @@ mod tests {
         assert_eq!(
             date_parser().parse("2020-01-02").unwrap(),
             NaiveDateWithOffset::new(chrono::NaiveDate::from_ymd_opt(2020, 1, 2).unwrap(), None)
+                .unwrap()
         );
     }
 
@@ -1271,6 +1271,7 @@ mod tests {
         assert_eq!(
             date_parser().parse("20200-01-02").unwrap(),
             NaiveDateWithOffset::new(chrono::NaiveDate::from_ymd_opt(20200, 1, 2).unwrap(), None)
+                .unwrap()
         );
     }
 
@@ -1279,6 +1280,7 @@ mod tests {
         assert_eq!(
             date_parser().parse("0120-01-02").unwrap(),
             NaiveDateWithOffset::new(chrono::NaiveDate::from_ymd_opt(120, 1, 2).unwrap(), None)
+                .unwrap()
         );
     }
 
@@ -1315,6 +1317,7 @@ mod tests {
                 chrono::NaiveDate::from_ymd_opt(2020, 1, 2).unwrap(),
                 Some(chrono::offset::Utc.fix())
             )
+            .unwrap()
         );
     }
 
@@ -1421,6 +1424,7 @@ mod tests {
                     .unwrap(),
                 None
             )
+            .unwrap()
         );
     }
 
@@ -1437,6 +1441,7 @@ mod tests {
                     .unwrap(),
                 Some(chrono::offset::Utc.fix())
             )
+            .unwrap()
         );
     }
 
@@ -1453,6 +1458,7 @@ mod tests {
                     .unwrap(),
                 Some(chrono::FixedOffset::east_opt(3600).unwrap())
             )
+            .unwrap()
         );
     }
 
